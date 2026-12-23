@@ -1,19 +1,15 @@
-// One-time backfill (Fase 3): the daily library sync skips games whose
-// `library_synced_at` is already set, so the change that populates
-// `user_achievements` would never reach existing games on its own. This runs a
-// forced library sync so every game re-fetches its achievement list and stores
-// per-user unlock state (avg_global_rarity_remaining depends on it).
+// Forced achievement re-sync of one user: re-fetches every game's achievement
+// list even if its unlocked count has not changed (one Steam call per game).
 // Idempotent and safely re-runnable.
 // Usage:
 //   node --env-file=.env.local --import tsx scripts/backfill-user-achievements.ts [steamId]
 //   node --env-file=.env.local --import tsx scripts/backfill-user-achievements.ts --retry-only
-// `--retry-only` runs syncLibrary WITHOUT force: only games still flagged with
-// `library_sync_error` (failed attempts, e.g. after the profile was private)
-// get re-fetched.
+// `--retry-only`: only games never synced or flagged with `library_sync_error`
+// (failed attempts, e.g. after the profile was private) get re-fetched.
 import { eq } from 'drizzle-orm';
 import { requireDb } from '../src/lib/db/client';
 import { users } from '../src/lib/db/schema';
-import { syncLibrary } from '../src/lib/sync/syncLibrary';
+import { syncLibraryIncremental } from '../src/lib/sync/syncLibrary';
 
 async function main() {
   const db = requireDb();
@@ -37,8 +33,19 @@ async function main() {
 
   const mode = retryOnly ? 'retry-only' : 'force';
   console.log(`Backfilling user_achievements for ${user[0].steamId} (${mode} library sync)...`);
-  const result = await syncLibrary(user[0].id, retryOnly ? {} : { force: true });
-  console.log('[backfill-user-achievements]', JSON.stringify(result));
+  // Fixed cut-off, so games synced by this run are not picked up again.
+  const startedAt = new Date();
+  let done = false;
+  while (!done) {
+    const result = await syncLibraryIncremental(user[0].id, {
+      maxGames: 50,
+      refreshBefore: retryOnly ? undefined : startedAt,
+      retryErrorsBefore: startedAt,
+      checkCounts: false,
+    });
+    console.log('[backfill-user-achievements]', JSON.stringify(result));
+    done = result.done;
+  }
 }
 
 main()

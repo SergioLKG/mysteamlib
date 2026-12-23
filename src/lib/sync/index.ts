@@ -1,7 +1,7 @@
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { eq, isNull, sql } from 'drizzle-orm';
 import { requireDb } from '../db/client';
-import { users, userGames, games } from '../db/schema';
-import { syncLibrary, syncLibraryIncremental, type IncrementalSyncResult, type SyncResult } from './syncLibrary';
+import { users, games } from '../db/schema';
+import { syncLibraryIncremental, syncUserGame, type GameSyncResult, type IncrementalSyncResult } from './syncLibrary';
 import { syncMetadata, type SyncMetadataResult } from './syncMetadata';
 
 export interface BatchConfig {
@@ -12,7 +12,7 @@ export interface BatchConfig {
 
 export interface DailySyncUserResult {
   user: string;
-  library: SyncResult | IncrementalSyncResult | null;
+  library: IncrementalSyncResult | null;
   error?: string;
 }
 
@@ -26,7 +26,8 @@ export type MetadataSyncSummary = { ok: true } & SyncMetadataResult;
 
 export interface RefreshGameResult {
   metadataResult: SyncMetadataResult;
-  libraryResult: SyncResult;
+  /** `null` when the user does not own the game. */
+  libraryResult: GameSyncResult | null;
 }
 
 const DEFAULT_CONFIG: Required<BatchConfig> = {
@@ -35,19 +36,16 @@ const DEFAULT_CONFIG: Required<BatchConfig> = {
   maxMetadataApps: 25,
 };
 
-// Cron freshness: re-pull achievement states for games older than 24h each
-// daily run. Combined with the batched cap (40/day/user) this rotates through
-// the library over time instead of being a one-shot fill.
-const CRON_REFRESH_OLDER_THAN_MS = 24 * 60 * 60 * 1000;
+// Slightly under a day: with exactly 24 h, games synced a few minutes into
+// yesterday's run would not be stale yet at the same hour today.
+const CRON_REFRESH_OLDER_THAN_MS = 20 * 60 * 60 * 1000;
 
 /**
  * Daily cron entry point: sync library (owned games + achievements) for a
  * bounded number of users, then queue metadata work for any new games.
- * Idempotent and resumable per-game via `library_synced_at`. Runs a bounded
- * batch per user (config.maxAchievementGames) in REFRESH mode: games never
- * synced or with an error are filled, and games older than 24h are re-pulled,
- * so stale achievement states (SAMP/DLC changes, etc.) rotate to freshness
- * over successive runs instead of staying frozen forever.
+ * Idempotent and resumable per-game via `library_synced_at`. Runs one chunk
+ * per user in REFRESH mode: every stale game is checked in bulk and up to
+ * `maxAchievementGames` that changed are re-pulled; the rest wait for the next run.
  */
 export async function runDailySync(cfg: BatchConfig = {}): Promise<DailySyncSummary> {
   const db = requireDb();
@@ -69,7 +67,7 @@ export async function runDailySync(cfg: BatchConfig = {}): Promise<DailySyncSumm
     try {
       const library = await syncLibraryIncremental(u.id, {
         maxGames: config.maxAchievementGames,
-        refreshOlderThanMs: CRON_REFRESH_OLDER_THAN_MS,
+        refreshBefore: new Date(Date.now() - CRON_REFRESH_OLDER_THAN_MS),
       });
       const metadataAppids = library.needsMetadata.slice(0, config.maxMetadataApps);
       if (metadataAppids.length > 0) {
@@ -118,28 +116,9 @@ export async function refreshGame(
   userId: string,
   appid: number,
 ): Promise<RefreshGameResult> {
-  const db = requireDb();
-
   const metadataResult = await syncMetadata([appid], { force: true });
-
-  // Clear the per-game "fully synced" marker so the library pass reprocesses
-  // just this game's achievements, then run the (idempotent) library sync.
-  const ids = await userGameIds(userId, appid);
-  if (ids.length > 0) {
-    await db.update(userGames).set({ librarySyncedAt: null }).where(inArray(userGames.id, ids));
-  }
-
-  const libraryResult = await syncLibrary(userId, { force: false });
-
+  const libraryResult = await syncUserGame(userId, appid);
   return { metadataResult, libraryResult };
 }
 
-async function userGameIds(userId: string, appid: number): Promise<string[]> {
-  const rows = await requireDb()
-    .select({ id: userGames.id })
-    .from(userGames)
-    .where(and(eq(userGames.userId, userId), eq(userGames.appid, appid)));
-  return rows.map((r) => r.id);
-}
-
-export type { SyncResult, SyncMetadataResult };
+export type { GameSyncResult, SyncMetadataResult };
