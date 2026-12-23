@@ -100,6 +100,25 @@ export const userGames = pgTable(
   ],
 );
 
+// Minutes each game had when the year began for us. Steam only gives the running
+// total, so "hours played in <year>" = current total minus this. `captured_at`
+// tells how late in the year the count started.
+export const playtimeBaselines = pgTable(
+  'playtime_baselines',
+  {
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    appid: integer('appid')
+      .notNull()
+      .references(() => games.appid, { onDelete: 'cascade' }),
+    year: integer('year').notNull(),
+    minutes: integer('minutes').notNull(),
+    capturedAt: timestamp('captured_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.year, t.appid] })],
+);
+
 // Only UNLOCKED achievements are stored (decision A8); locked = catalog minus these.
 // The PK prefix (user_id, …) already serves per-user lookups.
 export const userAchievements = pgTable(

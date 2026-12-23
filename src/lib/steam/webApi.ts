@@ -102,6 +102,24 @@ export interface GetPlayerAchievementsResponse {
   };
 }
 
+export interface TopAchievement {
+  name?: string;
+  icon?: string;
+  /** Global unlock percentage as a decimal string ("41.6"). */
+  player_percent_unlocked?: string;
+}
+
+export interface GetTopAchievementsForGamesResponse {
+  response?: {
+    games?: {
+      appid: number;
+      total_achievements?: number;
+      /** Only the achievements this player has unlocked. Absent when there are none or they are hidden. */
+      achievements?: TopAchievement[];
+    }[];
+  };
+}
+
 export interface SteamAchievementDef {
   name: string;
   defaultvalue?: number;
@@ -187,6 +205,34 @@ export function getPlayerAchievements(
     'GetPlayerAchievements',
     'v1',
     { steamid: steamId, appid },
+  );
+}
+
+/** Most games per GetTopAchievementsForGames call that we have tested. */
+export const TOP_ACHIEVEMENTS_MAX_APPS = 100;
+// Steam trims the list to this many per game: high enough to never cut the count.
+const TOP_ACHIEVEMENTS_MAX_PER_GAME = 10_000;
+
+/**
+ * Unlocked achievements of many games in one call. Community-documented only
+ * (steamapi.xpaw.me), and it has neither unlock dates nor API names, so it
+ * complements GetPlayerAchievements instead of replacing it.
+ */
+export function getTopAchievementsForGames(
+  steamId: string,
+  appids: number[],
+): Promise<GetTopAchievementsForGamesResponse> {
+  return steamRequest<GetTopAchievementsForGamesResponse>(
+    'IPlayerService',
+    'GetTopAchievementsForGames',
+    'v1',
+    {
+      input_json: JSON.stringify({
+        steamid: steamId,
+        max_achievements: TOP_ACHIEVEMENTS_MAX_PER_GAME,
+        appids,
+      }),
+    },
   );
 }
 
