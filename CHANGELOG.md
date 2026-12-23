@@ -7,6 +7,7 @@ The project has not published tagged releases yet, so entries are grouped by mil
 ## [Unreleased]
 
 ### Added
+- Yearly recap at `/resumen/<year>` ("Mi 2026"): achievements, day map, best day, rarest achievement, completed games and an image to share, drawn in the browser.
 - `playtime_baselines` table: minutes per game at the first sync of each year, so hours per year can be computed from 2027 on.
 - Landing v2 on `/`: themed (follows the OS theme, header toggle), hero with `HeroSpines.astro` (decorative CSS-only game spines with one amber "platinum" spine), 3-step "how it works" and check-icon lists. The profile lookup island keeps its v1 behaviour with token-based styles.
 - `Icon.astro` and `Icon.svelte` with an inline Lucide icon map (`src/lib/ui/icons.ts`, lucide-static 1.57.0, ISC licence, no npm dependency).
@@ -42,6 +43,7 @@ The project has not published tagged releases yet, so entries are grouped by mil
 ## 2026-10-12
 
 ### Fixed
+- `/sync` starts the import on its own: new users were stuck at 0 %.
 - Production outage: `@astrojs/vercel@11.0.13` loaded `rolldown` statically and every route returned 500. Upgraded to `^11.0.14`.
 - Steam OpenID: `return_to` is verified by origin and path, which fixes login with `?next=`.
 - Open redirect: `next` is validated against an allow-list on login and callback.

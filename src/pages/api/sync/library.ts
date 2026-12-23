@@ -1,11 +1,8 @@
 import type { APIRoute } from 'astro';
-import { syncLibraryIncremental } from '../../../lib/sync/syncLibrary';
+import { REFRESH_OLDER_THAN_MS, syncLibraryIncremental } from '../../../lib/sync/syncLibrary';
 
 export const prerender = false;
 
-// Staleness threshold for on-demand refreshes: anything a user last synced
-// longer ago than this gets re-pulled from Steam on their next visit.
-const REFRESH_OLDER_THAN_MS = 6 * 60 * 60 * 1000;
 const MAX_GAMES_PER_CHUNK = 12;
 
 /**

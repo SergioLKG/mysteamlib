@@ -1,0 +1,43 @@
+---
+// Signed-in pages on the design tokens (both themes). Dashboard, platino and sync still use the
+// legacy DashLayout until Phase 12.
+import BaseLayout from './BaseLayout.astro';
+import SiteHeader from '../components/SiteHeader.astro';
+
+interface Props {
+  title: string;
+  description?: string;
+  user: { userId: string; steamId: string } | null;
+}
+
+const { title, description, user } = Astro.props;
+---
+
+<BaseLayout {title} {description} themed noindex>
+  <SiteHeader {user} themeToggle />
+  <slot />
+</BaseLayout>
+
+<style is:global>
+  html,
+  body {
+    overflow-x: clip;
+  }
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    font-family: var(--font-sans);
+    font-size: var(--text-base);
+    line-height: var(--leading-body);
+    background: var(--color-bg);
+    color: var(--color-text-body);
+    -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
+  }
+  * {
+    box-sizing: border-box;
+  }
+  a {
+    color: inherit;
+  }
+</style>

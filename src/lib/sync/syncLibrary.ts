@@ -252,6 +252,9 @@ async function markSynced(userId: string, appids: number[]): Promise<void> {
     .where(and(eq(userGames.userId, userId), inArray(userGames.appid, appids)));
 }
 
+/** A library synced longer ago than this is pulled again when its owner asks for it. */
+export const REFRESH_OLDER_THAN_MS = 6 * 60 * 60 * 1000;
+
 export interface IncrementalSyncOptions {
   /** Max per-game achievement calls in this chunk (default 12). */
   maxGames?: number;

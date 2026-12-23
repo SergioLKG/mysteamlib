@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
+  import { safeNext } from '../lib/auth/redirect';
+
   interface Chunk {
     mode: string;
     done: boolean;
@@ -7,14 +10,18 @@
     remainingPending: number;
   }
 
-  const ALLOWED_DEST = ['/dashboard', '/platino'];
+  interface Props {
+    from?: string;
+    /** The library was imported before: this run only updates it. */
+    refresh?: boolean;
+  }
 
-  let { from = '/dashboard' }: { from?: string } = $props();
+  let { from = '/dashboard', refresh = false }: Props = $props();
 
-  const dest = $derived(ALLOWED_DEST.includes(from) ? from : '/dashboard');
+  const dest = $derived(safeNext(from) ?? '/dashboard');
 
   let phase = $state<'connecting' | 'importing' | 'finalizing' | 'done'>('connecting');
-  let error = $state<string | null>(null);
+  let failed = $state(false);
   let total = $state(0);
   let processed = $state(0);
   let running = $state(false);
@@ -27,7 +34,7 @@
   async function run(): Promise<void> {
     if (running) return;
     running = true;
-    error = null;
+    failed = false;
     phase = 'connecting';
 
     try {
@@ -51,8 +58,10 @@
       phase = 'finalizing';
       finishedMsg =
         total > 0
-          ? `Listo: ${processed} ${processed === 1 ? 'juego' : 'juegos'} de tu biblioteca importados.`
-          : 'Tu biblioteca está vacía. ¡A por tu primer juego!';
+          ? `Listo: ${processed} ${processed === 1 ? 'juego revisado' : 'juegos revisados'}.`
+          : refresh
+            ? 'Tus datos ya estaban al día.'
+            : 'Tu biblioteca está vacía. ¡A por tu primer juego!';
       await sleep(900);
       phase = 'done';
       running = false;
@@ -63,31 +72,34 @@
     } catch (e) {
       phase = 'connecting';
       running = false;
-      error = (e as Error).message;
+      console.error('[sync] failed', e);
+      failed = true;
     }
   }
+
+  onMount(() => void run());
 
   function sleep(ms: number): Promise<void> {
     return new Promise((r) => setTimeout(r, ms));
   }
 
   function stepState(idx: number): string {
-    if (error) return idx === 0 ? 'active' : 'todo';
+    if (failed) return idx === 0 ? 'active' : 'todo';
     if (phase === 'connecting') return idx === 0 ? 'active' : 'todo';
     if (phase === 'importing') return idx === 1 ? 'active' : idx < 1 ? 'done' : 'todo';
     if (phase === 'finalizing') return idx < 2 ? 'done' : 'active';
     return 'done';
   }
 
-  const steps = [
+  const steps = $derived([
     'Conectando con tu cuenta de Steam',
-    'Importando tu biblioteca y tus logros',
+    refresh ? 'Actualizando tus juegos y tus logros' : 'Importando tu biblioteca y tus logros',
     'Poniendo todo en orden',
-  ];
+  ]);
 </script>
 
 <div class="pasarela">
-  <div class="stage" role="status" aria-live="polite" aria-busy={!error && phase !== 'done'}>
+  <div class="stage" role="status" aria-live="polite" aria-busy={!failed && phase !== 'done'}>
     <div class="ring-wrap" class:done={phase === 'done'}>
       <div class="ring" style:--pct={pct}></div>
       <div class="ring-core">
@@ -101,23 +113,27 @@
       </div>
     </div>
 
-    <h1 class="title">Preparando tu biblioteca</h1>
+    <h1 class="title">{refresh ? 'Actualizando tus datos' : 'Preparando tu biblioteca'}</h1>
     <p class="lede">
-      Estoy trayendo tus juegos y logros desde Steam. Esto solo pasa la primera
-      vez: si tienes cientos de juegos, puede tardar un ratito.
+      {#if refresh}
+        Buscando en Steam lo que has jugado desde la última vez.
+      {:else}
+        Estoy trayendo tus juegos y logros desde Steam. Esto solo pasa la primera
+        vez: si tienes cientos de juegos, puede tardar un ratito.
+      {/if}
     </p>
 
     <div class="status-line">
-      {#if error}
-        <span class="status-err">Algo se rompió importando tus datos: {error}</span>
+      {#if failed}
+        <span class="status-err">No se pudieron traer los datos de Steam. Reintenta en unos segundos.</span>
       {:else if phase === 'done'}
-        <span class="status-ok">{finishedMsg} Ya te llevo a tu dashboard.</span>
+        <span class="status-ok">{finishedMsg} Ya te llevo de vuelta.</span>
       {:else if phase === 'importing'}
         <span class="status-now">
           {#if total > 0}
             Procesando <strong>{Math.min(processed, total)}</strong> de <strong>{total}</strong> juegos
           {:else}
-            Calculando lo que hay que importar…
+            Calculando lo que hay que {refresh ? 'actualizar' : 'importar'}…
           {/if}
         </span>
       {:else}
@@ -141,7 +157,7 @@
       {/each}
     </ol>
 
-    {#if error}
+    {#if failed}
       <button class="retry" type="button" onclick={run}>Reintentar</button>
     {/if}
   </div>

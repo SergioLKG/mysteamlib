@@ -1,7 +1,7 @@
 import { defineMiddleware } from 'astro:middleware';
 import { getSession } from './lib/auth/session';
 
-const protectedPaths = ['/dashboard', '/platino', '/sync'];
+const protectedPaths = ['/dashboard', '/platino', '/sync', '/resumen'];
 const protectedApiPrefixes = ['/api/games', '/api/sync'];
 
 export const onRequest = defineMiddleware(async (context, next) => {

@@ -1,0 +1,36 @@
+---
+import AppLayout from '../../layouts/AppLayout.astro';
+import YearRecap from '../../components/YearRecap.astro';
+import YearEmpty from '../../components/YearEmpty.astro';
+import { getRecapOwner, getYearData } from '../../lib/db/queries/year';
+import { REFRESH_OLDER_THAN_MS } from '../../lib/sync/syncLibrary';
+import { productYear } from '../../lib/year/calendar';
+import { buildRecap, dataUntil, parseRecapYear } from '../../lib/year/recap';
+
+const user = Astro.locals.user!;
+const year = parseRecapYear(Astro.params.year);
+if (year === null) return Astro.redirect('/resumen');
+
+const [owner, data] = await Promise.all([getRecapOwner(user.userId), getYearData(user.userId, year)]);
+const lastSyncedAt = owner?.lastSyncedAt;
+// First login without imported data: import it first, as the dashboard does.
+if (!lastSyncedAt) return Astro.redirect(`/sync?from=/resumen/${year}`);
+
+const now = new Date();
+const isPrivate = owner.profileVisibility === 'private';
+// A sync of a private profile completes without reading anything, so its date proves nothing.
+const until = dataUntil(year, isPrivate ? null : lastSyncedAt, data.days);
+const recap = buildRecap({ year, days: data.days, games: data.games, rarest: data.rarest, until });
+const isStale = now.getTime() - lastSyncedAt.getTime() > REFRESH_OLDER_THAN_MS;
+const canGrow = until !== null || year === productYear(now);
+const refreshHref = canGrow && isStale && !isPrivate ? `/sync?from=/resumen/${year}` : null;
+const otherYears = data.years.filter((y) => y !== year);
+---
+
+<AppLayout title={`Mi ${year} · mysteamlib`} {user}>
+  {recap.achievements > 0 ? (
+    <YearRecap {recap} player={owner.personaName} {until} {isPrivate} {refreshHref} {otherYears} />
+  ) : (
+    <YearEmpty {year} {isPrivate} {refreshHref} {otherYears} />
+  )}
+</AppLayout>

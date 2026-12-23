@@ -3,6 +3,7 @@ import DashLayout from '../layouts/DashLayout.astro';
 import { requireDb } from '../lib/db/client';
 import { games, userGames, users } from '../lib/db/schema';
 import { and, eq, sql } from 'drizzle-orm';
+import { defaultRecapYear } from '../lib/year/recap';
 
 const db = requireDb();
 const user = Astro.locals.user!;
@@ -71,6 +72,7 @@ if (profile) {
   stats.platinized = p?.n ?? 0;
 }
 
+const recapYear = defaultRecapYear();
 const lastSync = profile?.lastSyncedAt;
 const visibilityLabel = profile?.profileVisibility === 'private' ? 'Privado' : 'Público';
 
@@ -143,6 +145,13 @@ const statCards = [
             Tu lista de juegos con logros pendientes, filtrable y ordenable por
             lo cerca que estás del 100&nbsp;%.
           </p>
+        </div>
+        <span class="go" aria-hidden="true">→</span>
+      </a>
+      <a class="card tool" href={`/resumen/${recapYear}`}>
+        <div>
+          <h3>Mi {recapYear}</h3>
+          <p>Los logros del año, los juegos al 100&nbsp;% y una imagen para compartir.</p>
         </div>
         <span class="go" aria-hidden="true">→</span>
       </a>
@@ -260,6 +269,9 @@ const statCards = [
     padding: 1.1rem 1.25rem;
     text-decoration: none;
     transition: border-color 0.15s ease, background 0.15s ease, transform 0.15s ease;
+  }
+  .tool + .tool {
+    margin-top: 0.75rem;
   }
   .tool:hover {
     border-color: rgba(124, 141, 255, 0.45);

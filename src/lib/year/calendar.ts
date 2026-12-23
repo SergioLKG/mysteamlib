@@ -9,3 +9,11 @@ const yearFormat = new Intl.DateTimeFormat('en-US', { timeZone: PRODUCT_TIME_ZON
 export function productYear(date: Date): number {
   return Number(yearFormat.format(date));
 }
+
+// `sv-SE` writes dates as YYYY-MM-DD.
+const dayFormat = new Intl.DateTimeFormat('sv-SE', { timeZone: PRODUCT_TIME_ZONE, dateStyle: 'short' });
+
+/** ISO date (YYYY-MM-DD) in the product's time zone. */
+export function productDay(date: Date): string {
+  return dayFormat.format(date);
+}
