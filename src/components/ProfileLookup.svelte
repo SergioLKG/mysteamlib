@@ -170,7 +170,6 @@
       totalHours={lib?.totalHours ?? null}
       unplayedCount={lib && lib.gamesCount > 0 ? unplayed : null}
       title={nickname}
-      discoverHref={hasResult && !user ? '#cta-box' : undefined}
       pending={!lib && libraryStatus === 'loading'}
     />
     <a class="steam-link" href={p.profileUrl} target="_blank" rel="noopener noreferrer">
