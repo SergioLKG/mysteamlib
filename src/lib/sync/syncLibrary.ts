@@ -1,21 +1,32 @@
-import { and, eq, isNotNull, isNull, lt, notInArray, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, lt, notInArray, or, sql, type SQL } from 'drizzle-orm';
 import { requireDb } from '../db/client';
 import { achievements, games, users, userAchievements, userGames } from '../db/schema';
-import { getOwnedGames, getPlayerAchievements } from '../steam/webApi';
+import {
+  getOwnedGames,
+  getPlayerAchievements,
+  getTopAchievementsForGames,
+  TOP_ACHIEVEMENTS_MAX_APPS,
+  type OwnedGame,
+} from '../steam/webApi';
 import './steamBudget';
+import { diffAchievementCounts } from './achievementCounts';
+import { capturePlaytimeBaseline } from './playtimeBaseline';
 import { RateLimiter } from './rateLimiter';
 import { fetchProfileExtras } from './profileExtras';
 
-export interface SyncResult {
-  /**
-   * SteamIDs (decimal strings) of games that are new to the catalog and
-   * therefore still need metadata (Store schema, achievements, HLTB).
-   */
-  needsMetadata: number[];
-  totalOwned: number;
+/** Outcome of re-syncing one game: exactly one of the two is 1. */
+export interface GameSyncResult {
   achievementSynced: number;
   skipped: number;
 }
+
+/** Rows per INSERT when upserting the owned games. */
+const UPSERT_CHUNK = 500;
+/**
+ * A failed game is retried once its last attempt is this old. Without the wait,
+ * a game Steam always refuses (403) would stay pending and no sync would finish.
+ */
+const RETRY_ERRORS_AFTER_MS = 6 * 60 * 60 * 1000;
 
 const steamLimiter = new RateLimiter(400); // ~2.5 requests/s for the achievements loop
 
@@ -29,13 +40,12 @@ interface OwnedGameLike {
  * Sync one game's achievement progress for a user: marks it synced if the game
  * has no visible stats, otherwise pulls GetPlayerAchievements, upserts the
  * schema into the shared catalog (idempotent) and stores the user's unlock
- * state. Used both by the full `syncLibrary` (fill mode) and the incremental
- * batched sync (initial pasarela + stale refresh).
+ * state. Used by the incremental batched sync and by the single-game refresh.
  */
 async function syncOneGame(
   user: { id: string; steamId: string },
   g: OwnedGameLike,
-): Promise<{ achievementSynced: number; skipped: number }> {
+): Promise<GameSyncResult> {
   const db = requireDb();
   const appid = g.appid;
 
@@ -140,111 +150,117 @@ async function syncOneGame(
   return { achievementSynced: 1, skipped: 0 };
 }
 
-/**
- * Sync a user's library: owned games + per-game achievement progress.
- *
- * Idempotent (all writes are upserts on natural keys) and resumable per-game:
- * a serverless run may be killed mid-way; on the next run any game whose
- * `library_synced_at` is already set is skipped. `force` bypasses that and
- * re-syncs everything (used by a manual full refresh).
- *
- * Returns the list of appids that are new to the catalog, so the caller can
- * hand them to syncMetadata.
- */
-export async function syncLibrary(
-  userId: string,
-  opts: { force?: boolean } = {},
-): Promise<SyncResult> {
-  const db = requireDb();
-
-  const user = await db
+async function getSyncUser(userId: string): Promise<{ id: string; steamId: string }> {
+  const [user] = await requireDb()
     .select({ id: users.id, steamId: users.steamId })
     .from(users)
     .where(eq(users.id, userId))
     .limit(1);
-  if (!user[0]) throw new Error(`User not found: ${userId}`);
+  if (!user) throw new Error(`User not found: ${userId}`);
+  return user;
+}
 
-  const owned = await getOwnedGames(user[0].steamId, { includePlayedFreeGames: true });
-  const ownedGames = owned.response.games ?? [];
+/** Re-sync one owned game's achievements. `null` if the user does not have it. */
+export async function syncUserGame(userId: string, appid: number): Promise<GameSyncResult | null> {
+  const user = await getSyncUser(userId);
+  const [row] = await requireDb()
+    .select({ hasStats: games.hasAchievements })
+    .from(userGames)
+    .innerJoin(games, eq(games.appid, userGames.appid))
+    .where(and(eq(userGames.userId, userId), eq(userGames.appid, appid)))
+    .limit(1);
+  if (!row) return null;
+  return syncOneGame(user, { appid, has_community_visible_stats: row.hasStats });
+}
 
-  const result: SyncResult = { needsMetadata: [], totalOwned: ownedGames.length, achievementSynced: 0, skipped: 0 };
+/**
+ * Upsert the owned games in bulk (catalog stub + per-user playtime) and return
+ * the appids that are new to the catalog. Leaves `library_sync_error` alone: a
+ * playtime refresh says nothing about whether the achievements were read.
+ */
+async function upsertOwnedGames(userId: string, owned: OwnedGame[]): Promise<number[]> {
+  const db = requireDb();
+  // ON CONFLICT cannot touch the same row twice in one statement.
+  const unique = [...new Map(owned.map((g) => [g.appid, g])).values()];
+  const newAppids: number[] = [];
 
-  for (const g of ownedGames) {
-    // Upsert global catalog row (appid + name only; detail comes from syncMetadata).
-    const existing = await db
-      .select({ appid: games.appid })
-      .from(games)
-      .where(eq(games.appid, g.appid))
-      .limit(1);
+  for (let i = 0; i < unique.length; i += UPSERT_CHUNK) {
+    const chunk = unique.slice(i, i + UPSERT_CHUNK);
 
-    if (!existing[0]) {
-      await db
-        .insert(games)
-        .values({
+    const inserted = await db
+      .insert(games)
+      .values(
+        chunk.map((g) => ({
           appid: g.appid,
           name: g.name ?? String(g.appid),
           hasAchievements: !!g.has_community_visible_stats,
-        });
-      result.needsMetadata.push(g.appid);
-    }
+        })),
+      )
+      .onConflictDoNothing()
+      .returning({ appid: games.appid });
+    newAppids.push(...inserted.map((r) => r.appid));
 
-    // Upsert the per-user library row (playtime, last played).
     await db
       .insert(userGames)
-.values({
-          userId: user[0].id,
+      .values(
+        chunk.map((g) => ({
+          userId,
           appid: g.appid,
           playtimeMinutes: g.playtime_forever,
-          playtime2weeksMinutes: g.playtime_2weeks,
+          playtime2weeksMinutes: g.playtime_2weeks ?? null,
           lastPlayedAt: g.rtime_last_played ? new Date(g.rtime_last_played * 1000) : null,
-        })
-        .onConflictDoUpdate({
-          target: [userGames.userId, userGames.appid],
-          set: {
-            playtimeMinutes: sql`excluded.playtime_minutes`,
-            playtime2weeksMinutes: sql`excluded.playtime_2weeks_minutes`,
-            lastPlayedAt: sql`excluded.last_played_at`,
-            librarySyncError: null,
-          },
-        });
-
-    // Resumability + auto-retry: process any game whose achievement progress
-    // is not yet fully synced (library_synced_at = NULL) OR whose last attempt
-    // failed (library_sync_error set). A transient failure (e.g. a profile
-    // that was private) is retried on the next cron instead of being final.
-    if (!opts.force) {
-      const pending = await db
-        .select({ id: userGames.id })
-        .from(userGames)
-        .where(
-          and(
-            eq(userGames.userId, user[0].id),
-            eq(userGames.appid, g.appid),
-            or(
-              isNull(userGames.librarySyncedAt),
-              isNotNull(userGames.librarySyncError),
-            ),
-          ),
-        )
-        .limit(1);
-      if (!pending[0]) {
-        result.skipped += 1;
-        continue;
-      }
-    }
-
-    const perGame = await syncOneGame(user[0], g);
-    result.achievementSynced += perGame.achievementSynced;
-    result.skipped += perGame.skipped;
+        })),
+      )
+      .onConflictDoUpdate({
+        target: [userGames.userId, userGames.appid],
+        set: {
+          playtimeMinutes: sql`excluded.playtime_minutes`,
+          playtime2weeksMinutes: sql`excluded.playtime_2weeks_minutes`,
+          // Steam omits rtime_last_played for some profiles: keep what we had.
+          lastPlayedAt: sql`coalesce(excluded.last_played_at, ${userGames.lastPlayedAt})`,
+        },
+      });
   }
+  return newAppids;
+}
 
-  await db
-    .update(users)
-    .set({ lastSyncedAt: new Date() })
-    .where(eq(users.id, userId));
+/**
+ * Unlocked achievements per game, 100 games per Steam call. A game missing from
+ * the map is unknown. The endpoint is not in Valve's official docs, so a failure
+ * only means the remaining games go through GetPlayerAchievements one by one.
+ */
+async function fetchUnlockedCounts(steamId: string, appids: number[]): Promise<Map<number, number>> {
+  const counts = new Map<number, number>();
+  for (let i = 0; i < appids.length; i += TOP_ACHIEVEMENTS_MAX_APPS) {
+    try {
+      await steamLimiter.next();
+      const res = await getTopAchievementsForGames(steamId, appids.slice(i, i + TOP_ACHIEVEMENTS_MAX_APPS));
+      for (const g of res.response?.games ?? []) counts.set(g.appid, g.achievements?.length ?? 0);
+    } catch (e) {
+      console.warn(`[syncLibrary] batch achievement counts failed for ${steamId}; falling back to per-game calls. ${(e as Error).message}`);
+      break;
+    }
+  }
+  return counts;
+}
 
-  console.log(`[syncLibrary] user=${user[0].steamId} owned=${result.totalOwned} achievementSynced=${result.achievementSynced} skipped=${result.skipped} newMeta=${result.needsMetadata.length}`);
-  return result;
+async function markSynced(userId: string, appids: number[]): Promise<void> {
+  if (appids.length === 0) return;
+  await requireDb()
+    .update(userGames)
+    .set({ librarySyncedAt: new Date(), librarySyncError: null })
+    .where(and(eq(userGames.userId, userId), inArray(userGames.appid, appids)));
+}
+
+export interface IncrementalSyncOptions {
+  /** Max per-game achievement calls in this chunk (default 12). */
+  maxGames?: number;
+  /** Refresh mode: also re-check games last synced before this date. */
+  refreshBefore?: Date;
+  /** Retry failed games whose last attempt is before this date (default: 6 h ago). */
+  retryErrorsBefore?: Date;
+  /** `false` re-pulls every pending game even if its unlocked count has not changed. */
+  checkCounts?: boolean;
 }
 
 export interface IncrementalSyncResult {
@@ -252,7 +268,7 @@ export interface IncrementalSyncResult {
   done: boolean;
   /** How many games were pending at the start of this chunk. */
   totalPending: number;
-  /** How many pending games were processed in this chunk. */
+  /** How many pending games were settled in this chunk. */
   processed: number;
   /** Games still pending after this chunk. */
   remainingPending: number;
@@ -260,151 +276,87 @@ export interface IncrementalSyncResult {
   needsMetadata: number[];
 }
 
-function pendingCondition(
-  userId: string,
-  since?: Date,
-): ReturnType<typeof and> {
-  if (since) {
-    return and(
-      eq(userGames.userId, userId),
-      or(
-        isNull(userGames.librarySyncedAt),
-        isNotNull(userGames.librarySyncError),
-        lt(userGames.librarySyncedAt, since),
-      ),
-    ) as ReturnType<typeof and>;
-  }
+function pendingCondition(userId: string, retryErrorsBefore: Date, refreshBefore?: Date): SQL | undefined {
   return and(
     eq(userGames.userId, userId),
     or(
       isNull(userGames.librarySyncedAt),
-      isNotNull(userGames.librarySyncError),
+      and(isNotNull(userGames.librarySyncError), lt(userGames.librarySyncedAt, retryErrorsBefore)),
+      refreshBefore ? lt(userGames.librarySyncedAt, refreshBefore) : undefined,
     ),
-  ) as ReturnType<typeof and>;
+  );
 }
 
 /**
  * Incremental, serverless-safe sync for one user.
  *
- * Runs a single bounded batch (default 12 games) and returns how much work
- * remains, so a client (the first-load pasarela or an on-demand refresh) can
- * keep calling it until `done`, without a single invocation ever exceeding the
- * platform function limit — the sync is naturally resumable because pending
- * games are those with `library_synced_at` NULL, a recorded error, or (when
- * `refreshOlderThanMs` is set) older than the freshness threshold.
+ * Runs one bounded chunk and returns how much work remains, so a client (the
+ * first-load pasarela or an on-demand refresh) can keep calling it until `done`.
+ * Resumable: pending games are those with `library_synced_at` NULL, an error old
+ * enough to retry or, in refresh mode, a last sync before `refreshBefore`.
  *
- * Modes:
- * - fill (default): only games never successfully synced or last failed.
- * - refresh (pass `refreshOlderThanMs`): also re-pulls achievement states for
- *   games last synced longer ago than that threshold (e.g. 6h), which is what
- *   keeps a user's data fresh after combat-changing events (SAMP, DLC, …).
+ * Pending games are first compared in bulk with Steam's unlocked counts. Those
+ * that did not change are settled right away; only the rest (at most `maxGames`
+ * per chunk) cost one GetPlayerAchievements call each, which is the only source
+ * of unlock dates. Known limit: losing one achievement and gaining another
+ * between two syncs leaves the count equal and goes unnoticed.
  */
 export async function syncLibraryIncremental(
   userId: string,
-  opts: { maxGames?: number; refreshOlderThanMs?: number } = {},
+  opts: IncrementalSyncOptions = {},
 ): Promise<IncrementalSyncResult> {
   const db = requireDb();
+  const { maxGames = 12, refreshBefore, checkCounts = true } = opts;
+  const retryErrorsBefore = opts.retryErrorsBefore ?? new Date(Date.now() - RETRY_ERRORS_AFTER_MS);
 
-  const maxGames = opts.maxGames ?? 12;
-  const since = opts.refreshOlderThanMs
-    ? new Date(Date.now() - opts.refreshOlderThanMs)
-    : undefined;
+  const user = await getSyncUser(userId);
 
-  const user = await db
-    .select({ id: users.id, steamId: users.steamId })
-    .from(users)
-    .where(eq(users.id, userId))
-    .limit(1);
-  if (!user[0]) throw new Error(`User not found: ${userId}`);
-
-  // Category + owned-games refresh (1 API call) keeps playtime/ownership fresh
-  // on every chunk and reports any appid new to the catalog.
-  const owned = await getOwnedGames(user[0].steamId, { includePlayedFreeGames: true });
+  // One API call per chunk keeps playtime and ownership fresh.
+  const owned = await getOwnedGames(user.steamId, { includePlayedFreeGames: true });
   const ownedGames = owned.response.games ?? [];
-  const needsMetadata: number[] = [];
-
-  for (const g of ownedGames) {
-    const existing = await db
-      .select({ appid: games.appid })
-      .from(games)
-      .where(eq(games.appid, g.appid))
-      .limit(1);
-
-    if (!existing[0]) {
-      await db
-        .insert(games)
-        .values({
-          appid: g.appid,
-          name: g.name ?? String(g.appid),
-          hasAchievements: !!g.has_community_visible_stats,
-        });
-      needsMetadata.push(g.appid);
-    }
-
-    await db
-      .insert(userGames)
-      .values({
-        userId: user[0].id,
-        appid: g.appid,
-        playtimeMinutes: g.playtime_forever,
-        playtime2weeksMinutes: g.playtime_2weeks,
-        lastPlayedAt: g.rtime_last_played ? new Date(g.rtime_last_played * 1000) : null,
-      })
-      .onConflictDoUpdate({
-        target: [userGames.userId, userGames.appid],
-        set: {
-          playtimeMinutes: sql`excluded.playtime_minutes`,
-          playtime2weeksMinutes: sql`excluded.playtime_2weeks_minutes`,
-          lastPlayedAt: sql`excluded.last_played_at`,
-          librarySyncError: null,
-        },
-      });
-  }
+  const needsMetadata = await upsertOwnedGames(user.id, ownedGames);
+  // A private profile answers with no games: the stored minutes may be months
+  // old, and a baseline taken from them would be wrong for the whole year.
+  if (ownedGames.length > 0) await capturePlaytimeBaseline(user.id);
 
   const pending = await db
     .select({
       appid: userGames.appid,
       hasStats: games.hasAchievements,
+      unlocked: userGames.achievementsUnlocked,
     })
     .from(userGames)
     .innerJoin(games, eq(games.appid, userGames.appid))
-    .where(pendingCondition(user[0].id, since))
-    // Least recently synced first (never synced = first) so a capped cron run
+    .where(pendingCondition(user.id, retryErrorsBefore, refreshBefore))
+    // Least recently synced first (never synced = first) so a capped run
     // rotates through the library instead of re-pulling the lowest appids.
-    .orderBy(sql`${userGames.librarySyncedAt} asc nulls first`, userGames.appid)
-    .limit(maxGames);
+    .orderBy(sql`${userGames.librarySyncedAt} asc nulls first`, userGames.appid);
 
-  let processed = 0;
-  for (const row of pending) {
-    const perGame = await syncOneGame(user[0], {
-      appid: row.appid,
-      has_community_visible_stats: row.hasStats,
-    });
-    processed += perGame.achievementSynced + perGame.skipped;
+  const withStats = pending.filter((g) => g.hasStats);
+  const counts = checkCounts
+    ? await fetchUnlockedCounts(user.steamId, withStats.map((g) => g.appid))
+    : new Map<number, number>();
+  const { unchanged, changed } = diffAchievementCounts(withStats, counts);
+
+  const settled = [...pending.filter((g) => !g.hasStats).map((g) => g.appid), ...unchanged];
+  await markSynced(user.id, settled);
+
+  const batch = changed.slice(0, maxGames);
+  for (const appid of batch) {
+    await syncOneGame(user, { appid, has_community_visible_stats: true });
   }
 
-  const [{ remaining }] = await db
-    .select({ remaining: sql<number>`count(*)::int` })
-    .from(userGames)
-    .innerJoin(games, eq(games.appid, userGames.appid))
-    .where(pendingCondition(user[0].id, since));
-
+  const processed = settled.length + batch.length;
+  const remaining = pending.length - processed;
   const done = remaining === 0;
   if (done) {
     // Once per completed sync (2 Steam calls); a failed fetch keeps the stored values.
-    const extras = await fetchProfileExtras(user[0].steamId);
+    const extras = await fetchProfileExtras(user.steamId);
     await db.update(users).set({ lastSyncedAt: new Date(), ...extras }).where(eq(users.id, userId));
   }
 
-  const result: IncrementalSyncResult = {
-    done,
-    totalPending: processed + remaining,
-    processed,
-    remainingPending: remaining,
-    needsMetadata,
-  };
   console.log(
-    `[syncLibraryIncremental] user=${user[0].steamId} mode=${since ? 'refresh' : 'fill'} batch=${processed} totalPending=${result.totalPending} remaining=${remaining} done=${done} newMeta=${needsMetadata.length}`,
+    `[syncLibraryIncremental] user=${user.steamId} mode=${refreshBefore ? 'refresh' : 'fill'} unchanged=${settled.length} fetched=${batch.length} totalPending=${pending.length} remaining=${remaining} done=${done} newMeta=${needsMetadata.length}`,
   );
-  return result;
+  return { done, totalPending: pending.length, processed, remainingPending: remaining, needsMetadata };
 }

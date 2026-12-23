@@ -51,7 +51,7 @@ export const POST: APIRoute = async (context) => {
     const firstTime = !usr.lastSyncedAt;
     const result = await syncLibraryIncremental(user.userId, {
       maxGames: MAX_GAMES_PER_CHUNK,
-      refreshOlderThanMs: firstTime ? undefined : REFRESH_OLDER_THAN_MS,
+      refreshBefore: firstTime ? undefined : new Date(Date.now() - REFRESH_OLDER_THAN_MS),
     });
 
     // Games new to the catalog discovered by this chunk need their Store/schema

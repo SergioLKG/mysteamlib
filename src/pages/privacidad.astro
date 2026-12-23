@@ -8,7 +8,7 @@ const description =
 
 const CONTACT_EMAIL = 'sergiodp.dev@gmail.com';
 const OWNER_NAME = 'Sergio Domínguez Pérez';
-const UPDATED = '14 de octubre de 2026';
+const UPDATED = '23 de diciembre de 2026';
 ---
 
 <LegalLayout {title} {heading} {description} updated={UPDATED}>
@@ -52,7 +52,8 @@ const UPDATED = '14 de octubre de 2026';
         <th scope="row">Tu biblioteca</th>
         <td>
           Los juegos que tienes (identificador de cada juego), minutos jugados en total y en los
-          últimos 15 días, cuántos logros has desbloqueado en cada juego, cuándo jugaste por última
+          últimos 15 días, los minutos que llevabas en cada juego en la primera sincronización de cada año (para calcular
+          cuánto juegas cada año), cuántos logros has desbloqueado en cada juego, cuándo jugaste por última
           vez, cuándo se sincronizó cada juego y el mensaje de error si una consulta a Steam falló
           (por ejemplo, un perfil privado).
         </td>
@@ -90,7 +91,7 @@ const UPDATED = '14 de octubre de 2026';
           estos momentos: al terminar la importación de tu biblioteca (justo después de conectar
           la cuenta), al entrar en tu lista de platinos si lleva más de 6&nbsp;h sin actualizar, al
           pulsar «Actualizar datos», al refrescar un juego concreto y mediante una tarea programada
-          (varias veces al día, por turnos) para tu biblioteca y semanal para el catálogo de juegos.
+          (diaria, por turnos) para tu biblioteca y semanal para el catálogo de juegos.
         </td>
       </tr>
     </tbody>
