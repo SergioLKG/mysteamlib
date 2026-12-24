@@ -5,6 +5,8 @@ import {
   dayLevel,
   defaultRecapYear,
   formatDay,
+  listGames,
+  oneIn,
   parseRecapYear,
   recapFigures,
   type YearDay,
@@ -90,7 +92,7 @@ describe('buildRecap', () => {
     const months = build([day('2026-02-28', 2)], [], '2026-03-02').months;
     expect(months.map((m) => m.days.length)).toEqual([31, 28, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     expect(months[1]).toMatchObject({ name: 'febrero', count: 2, activeDays: 1 });
-    expect(months[1].days[27]).toEqual({ day: 28, count: 2, level: 2 });
+    expect(months[1].days[27]).toEqual({ day: 28, count: 2, level: 2, games: ['A'] });
   });
 });
 
@@ -114,5 +116,33 @@ describe('recapFigures', () => {
       { value: 1, label: 'logro' },
       { value: 1, label: 'día con logro' },
     ]);
+  });
+});
+
+describe('oneIn', () => {
+  it('turns a percentage into «1 in N», unless it is common', () => {
+    expect([0.9, 1, 12.5, 33.3].map(oneIn)).toEqual([111, 100, 8, 3]);
+    expect([50, 100, 0].map(oneIn)).toEqual([null, null, null]);
+  });
+});
+
+describe('listGames', () => {
+  it('names up to three games and counts the rest', () => {
+    expect(listGames(['A', 'B', 'C'])).toBe('A, B y C');
+    expect(listGames(['A', 'B', 'C', 'D', 'E'])).toBe('A, B, C y 2 más');
+  });
+});
+
+describe('best month and covers', () => {
+  it('needs one month ahead of the others', () => {
+    expect(build([day('2026-03-07', 9), day('2026-04-01', 2)]).bestMonth).toEqual({ name: 'marzo', count: 9 });
+    expect(build([day('2026-03-07', 2), day('2026-04-01', 2)]).bestMonth).toBeNull();
+    expect(build([day('2026-03-07', 9)]).bestMonth).toBeNull();
+  });
+
+  it('only uses games with art, and for the best day only its own', () => {
+    const r = build([day('2026-03-07', 9)], [game('B', 5, { headerImageUrl: 'b.jpg' }), game('A', 4, { headerImageUrl: 'a.jpg' }), game('C', 1)]);
+    expect(r.covers.map((c) => c.name)).toEqual(['B', 'A']);
+    expect(r.bestDay?.covers).toEqual([{ name: 'A', url: 'a.jpg' }]);
   });
 });

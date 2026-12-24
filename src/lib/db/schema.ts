@@ -119,6 +119,23 @@ export const playtimeBaselines = pgTable(
   (t) => [primaryKey({ columns: [t.userId, t.year, t.appid] })],
 );
 
+// Running total of minutes at the first sync of each day (product time zone).
+// Two consecutive rows give the minutes played between their `captured_at`,
+// usually the 03:00 UTC cron, not between two midnights. A missing row or a
+// total that goes down means unknown, never zero.
+export const playtimeDays = pgTable(
+  'playtime_days',
+  {
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    day: date('day').notNull(),
+    totalMinutes: integer('total_minutes').notNull(),
+    capturedAt: timestamp('captured_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.day] })],
+);
+
 // Only UNLOCKED achievements are stored (decision A8); locked = catalog minus these.
 // The PK prefix (user_id, …) already serves per-user lookups.
 export const userAchievements = pgTable(

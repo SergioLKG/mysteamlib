@@ -1,76 +1,71 @@
 ---
 // A year without stored achievements: says so and offers the years that do have them.
+import YearPicker from './YearPicker.astro';
+
 interface Props {
   year: number;
+  /** Years with achievements, plus this one. */
+  years: number[];
   isPrivate: boolean;
   refreshHref: string | null;
-  otherYears: number[];
 }
 
-const { year, isPrivate, refreshHref, otherYears } = Astro.props;
+const { year, years, isPrivate, refreshHref } = Astro.props;
 ---
 
 <main id="main-content">
   <h1>Mi {year}</h1>
   <p>En {year} no hay logros guardados.</p>
   {isPrivate && <p>Tu perfil de Steam es privado, así que no se pueden buscar logros nuevos.</p>}
-  {refreshHref && <p><a href={refreshHref}>Actualizar datos</a></p>}
-  {otherYears.length > 0 ? (
+  {refreshHref && <p><a class="link" href={refreshHref}>Actualizar datos</a></p>}
+  {years.length > 1 ? (
     <>
-      <h2>Años con logros</h2>
-      <ul>
-        {otherYears.map((y) => <li><a href={`/resumen/${y}`}>{y}</a></li>)}
-      </ul>
+      <h2>Mis años</h2>
+      <YearPicker {year} {years} />
     </>
   ) : (
-    <p><a href="/dashboard">Ir a mi dashboard</a></p>
+    <p><a class="link" href="/dashboard">Ir a mi dashboard</a></p>
   )}
 </main>
 
 <style>
   main {
-    inline-size: min(60rem, calc(100% - 2 * var(--space-gutter)));
-    min-block-size: 60svh;
+    display: grid;
+    justify-items: start;
+    align-content: center;
+    gap: var(--space-3);
+    inline-size: min(var(--container), calc(100% - 2 * var(--space-gutter)));
+    min-block-size: 70svh;
     margin-inline: auto;
-    padding-block: var(--space-7);
+    padding-block: var(--space-6);
   }
   h1,
-  h2 {
+  h2,
+  p {
     margin: 0;
-    color: var(--color-text);
   }
   h1 {
     color: var(--color-accent-text);
-    font-size: var(--text-display);
-    font-weight: var(--weight-display);
-    letter-spacing: var(--tracking-display);
-    line-height: var(--leading-tight);
+    font-family: var(--font-figure);
+    font-size: clamp(5rem, 24vw, 13rem);
+    font-weight: var(--weight-figure);
+    line-height: 0.9;
   }
   h2 {
-    margin-block-start: var(--space-6);
+    margin-block-start: var(--space-4);
+    color: var(--color-text);
     font-size: var(--text-xl);
   }
   p {
-    margin: var(--space-3) 0 0;
     font-size: var(--text-lg);
   }
-  ul {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0 var(--space-3);
-    margin: var(--space-2) 0 0;
-    padding: 0;
-    list-style: none;
-  }
-  a {
-    display: inline-grid;
-    place-items: center;
-    min-inline-size: 2.75rem;
-    min-block-size: 2.75rem;
+  .link {
+    display: inline-block;
+    padding-block: var(--space-2);
     color: var(--color-accent-text);
     font-weight: var(--weight-semibold);
   }
-  a:focus-visible {
+  .link:focus-visible {
     outline: 2px solid var(--color-focus);
     outline-offset: 2px;
   }

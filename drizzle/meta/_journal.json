@@ -64,6 +64,13 @@
       "when": 1798063578693,
       "tag": "0008_thin_vulture",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1798073724700,
+      "tag": "0009_confused_vision",
+      "breakpoints": true
     }
   ]
 }

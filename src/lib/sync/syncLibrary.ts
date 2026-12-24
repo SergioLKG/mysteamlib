@@ -11,6 +11,7 @@ import {
 import './steamBudget';
 import { diffAchievementCounts } from './achievementCounts';
 import { capturePlaytimeBaseline } from './playtimeBaseline';
+import { capturePlaytimeDay } from './playtimeDay';
 import { RateLimiter } from './rateLimiter';
 import { fetchProfileExtras } from './profileExtras';
 
@@ -320,7 +321,10 @@ export async function syncLibraryIncremental(
   const needsMetadata = await upsertOwnedGames(user.id, ownedGames);
   // A private profile answers with no games: the stored minutes may be months
   // old, and a baseline taken from them would be wrong for the whole year.
-  if (ownedGames.length > 0) await capturePlaytimeBaseline(user.id);
+  if (ownedGames.length > 0) {
+    await capturePlaytimeBaseline(user.id);
+    await capturePlaytimeDay(user.id);
+  }
 
   const pending = await db
     .select({

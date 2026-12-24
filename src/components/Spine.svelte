@@ -59,7 +59,8 @@
   /* Completed keeps the state colour: genre ink never overrides it. */
   .done {
     border-color: var(--color-spine-done);
-    background: var(--color-spine-done);
+    background: var(--pattern-done) var(--color-spine-done);
+    background-clip: padding-box;
   }
   .marked {
     border-color: var(--color-accent-mark);

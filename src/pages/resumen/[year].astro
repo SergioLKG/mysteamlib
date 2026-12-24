@@ -1,4 +1,5 @@
 ---
+import '@fontsource-variable/big-shoulders/wght.css';
 import AppLayout from '../../layouts/AppLayout.astro';
 import YearRecap from '../../components/YearRecap.astro';
 import YearEmpty from '../../components/YearEmpty.astro';
@@ -24,13 +25,13 @@ const recap = buildRecap({ year, days: data.days, games: data.games, rarest: dat
 const isStale = now.getTime() - lastSyncedAt.getTime() > REFRESH_OLDER_THAN_MS;
 const canGrow = until !== null || year === productYear(now);
 const refreshHref = canGrow && isStale && !isPrivate ? `/sync?from=/resumen/${year}` : null;
-const otherYears = data.years.filter((y) => y !== year);
+const years = [...new Set([year, ...data.years])].sort((a, b) => b - a);
 ---
 
 <AppLayout title={`Mi ${year} · mysteamlib`} {user}>
   {recap.achievements > 0 ? (
-    <YearRecap {recap} player={owner.personaName} {until} {isPrivate} {refreshHref} {otherYears} />
+    <YearRecap {recap} player={owner.personaName} {until} {isPrivate} {refreshHref} {years} />
   ) : (
-    <YearEmpty {year} {isPrivate} {refreshHref} {otherYears} />
+    <YearEmpty {year} {years} {isPrivate} {refreshHref} />
   )}
 </AppLayout>

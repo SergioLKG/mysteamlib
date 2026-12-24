@@ -23,6 +23,8 @@
     "Plus Jakarta Sans Variable", system-ui, -apple-system, "Segoe UI", Roboto,
     sans-serif;
   --font-display: var(--font-sans);
+  /* Heavy condensed face for the figures of «Mi año» and its images. Only /resumen loads it. */
+  --font-figure: "Big Shoulders Variable", "Arial Narrow", var(--font-sans);
 
   /* ==== BRAND PALETTE (the only raw colours in the system) ====
      Six families. Step names are the OKLCH lightness in %. Semantic tokens below
@@ -56,6 +58,17 @@
   --steam-66: oklch(66% 0.12 238);
   --steam-78: oklch(78% 0.12 238);
   --steam-82: oklch(82% 0.1 238);
+  /* Steps used only by the day mosaic (--color-heat-*) */
+  --steam-26: oklch(26% 0.07 245);
+  --steam-38: oklch(38% 0.095 243);
+  --steam-49: oklch(49% 0.108 240);
+  --steam-51: oklch(51% 0.115 240);
+  --steam-63: oklch(63% 0.13 238);
+  --steam-93: oklch(93% 0.035 235);
+
+  /* Platinum: completed games, the colour of a platinum trophy (two steps: light / dark) */
+  --platinum-48: oklch(48% 0.13 262);
+  --platinum-88: oklch(88% 0.055 250);
 
   /* State colours: moss = ok, amber = warn, coral = danger (two steps each: light / dark) */
   --moss-45: oklch(45% 0.11 155);
@@ -143,7 +156,31 @@
   /* Shelf spines (data, never decoration; each >= 3:1 on surfaces) */
   --color-spine-empty: var(--ink-56);
   --color-spine-played: light-dark(var(--ink-44), var(--ink-70));
-  --color-spine-done: var(--color-ok);
+  --color-spine-done: light-dark(var(--platinum-48), var(--platinum-88));
+  /* Diagonal glint over --color-spine-done: tells "completed" apart without colour */
+  --pattern-done: linear-gradient(
+    120deg,
+    transparent 38%,
+    light-dark(
+        color-mix(in oklch, var(--paper-99) 50%, transparent),
+        color-mix(in oklch, var(--ink-16) 32%, transparent)
+      )
+      38% 54%,
+    transparent 54%
+  );
+  /* Day mosaic: one hue, more ink = more achievements. Level 1 measures >= 3:1 on --color-bg in
+     both themes (24/12/2026); level 0 is the empty day and stays faint on purpose. */
+  --color-heat-0: light-dark(var(--paper-89), var(--ink-23));
+  --color-heat-1: light-dark(var(--steam-60), var(--steam-51));
+  --color-heat-2: light-dark(var(--steam-49), var(--steam-63));
+  --color-heat-3: light-dark(var(--steam-38), var(--steam-78));
+  --color-heat-4: light-dark(var(--steam-26), var(--steam-93));
+  /* Backgrounds of the images to share (lib/share/card.ts). Text on them: --color-on-accent in dark */
+  --color-share-summary: var(--steam-78);
+  --color-share-mosaic: var(--ink-16);
+  --color-share-day: var(--amber-82);
+  --color-share-rare: var(--coral-72);
+  --color-share-done: var(--ink-21);
   /* Genre inks: measured 4.73:1 or more on bg, surface and surface-2 in both themes (23/10/2026), so they also
      work as text (title chip). Always paired with the genre name (legend, tooltip, chip) and with
      fill-vs-outline for state, so colour is never the only signal. Other genres stay neutral. */
@@ -200,6 +237,7 @@
   --weight-semibold: 600;
   --weight-bold: 700;
   --weight-display: 800;
+  --weight-figure: 900;
 
   /* ---- Space (4 px base) ---- */
   --space-1: 0.25rem;
@@ -279,12 +317,21 @@
   color-scheme: light;
 }
 
+/* High contrast brings its own background: the tokens must follow it, not the site's theme button. */
+@media (forced-colors: active) {
+  :root[data-theme] {
+    color-scheme: light dark;
+  }
+}
+
 /* Windows high contrast: spines and bookmarks must stay visible as data. */
 @media (forced-colors: active) {
   :root {
     --color-spine-empty: CanvasText;
     --color-spine-played: CanvasText;
     --color-spine-done: Highlight;
+    --pattern-done: none;
+    --color-heat-0: Canvas;
     --color-genre-action: CanvasText;
     --color-genre-rpg: CanvasText;
     --color-genre-casual: CanvasText;

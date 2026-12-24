@@ -1,0 +1,71 @@
+---
+// Every year with achievements, with the one on screen marked.
+interface Props {
+  year: number;
+  /** Newest first. */
+  years: number[];
+}
+
+const { year, years } = Astro.props;
+---
+
+<nav class="years" aria-label="Años">
+  <ul>
+    {years.map((y) => (
+      <li><a href={`/resumen/${y}`} aria-current={y === year ? 'page' : undefined}>{y}</a></li>
+    ))}
+  </ul>
+</nav>
+
+<script>
+  for (const nav of document.querySelectorAll<HTMLElement>('.years')) {
+    const current = nav.querySelector<HTMLElement>('[aria-current]');
+    if (current) nav.scrollLeft += current.getBoundingClientRect().x - nav.getBoundingClientRect().x - (nav.clientWidth - current.offsetWidth) / 2;
+  }
+</script>
+
+<style>
+  /* One row whatever the number of years: it scrolls sideways when they do not fit. */
+  .years {
+    max-inline-size: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  ul {
+    display: flex;
+    gap: var(--space-1);
+    inline-size: max-content;
+    margin: 0 auto;
+    padding: 2px;
+    list-style: none;
+  }
+  a {
+    display: grid;
+    place-items: center;
+    min-inline-size: 3.5rem;
+    min-block-size: 2.75rem;
+    padding-inline: var(--space-2);
+    border: 1px solid transparent;
+    border-radius: var(--radius-pill);
+    color: var(--color-text-muted);
+    font-family: var(--font-figure);
+    font-size: var(--text-xl);
+    font-weight: var(--weight-bold);
+    line-height: 1;
+    text-decoration: none;
+  }
+  a:hover {
+    background: var(--color-surface-2);
+    color: var(--color-text);
+  }
+  a[aria-current] {
+    border-color: var(--color-accent-mark);
+    background: var(--color-accent-soft);
+    color: var(--color-text);
+    font-weight: var(--weight-figure);
+  }
+  a:focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: -2px;
+  }
+</style>

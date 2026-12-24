@@ -1,15 +1,18 @@
 ---
-// «Mi 2026»: the yearly recap as a story of short scenes (docs/features/tu-ano.md).
-// Presentation only: the page does the queries. Everything reads without JS; the only island is
-// the share button. Figures and spines are drawn here because the CSS of the Svelte primitives
-// (`css="injected"`) is lost in SSR.
+// «Mi 2026»: the yearly recap as a story, one screen per scene (docs/features/tu-ano.md).
+// Presentation only: the page does the queries. Everything reads without JS; the only island is the
+// share carousel, and the script below adds the wheel, the dots and the day reader.
+import Icon from './Icon.svelte';
 import ShareRecap from './ShareRecap.svelte';
-import { spineHeights } from '../lib/ui/shelf';
-import { DAY_LEVELS, formatDay, recapFigures, type YearRecap } from '../lib/year/recap';
+import YearPicker from './YearPicker.astro';
+import { MAX_DOTS, type ShareInfo } from '../lib/share/card';
+import { buildDesigns } from '../lib/share/designs';
+import { buildMosaic, MOSAIC_COLUMNS, MOSAIC_ROWS } from '../lib/year/mosaic';
+import { DAY_LEVELS, formatDay, formatPercent, listGames, oneIn, type YearRecap } from '../lib/year/recap';
 
 interface Props {
   recap: YearRecap;
-  /** Steam name, for the shared image. */
+  /** Steam name, for the shared images. */
   player: string | null;
   /** Last day covered by the data, when it is not the whole year. */
   until: string | null;
@@ -17,41 +20,46 @@ interface Props {
   isPrivate: boolean;
   /** Where to update the data; `null` when it is fresh or cannot be updated. */
   refreshHref: string | null;
-  /** Other years with achievements. */
-  otherYears: number[];
+  /** Years with achievements, newest first, this one included. */
+  years: number[];
 }
 
-const { recap, player, until, isPrivate, refreshHref, otherYears } = Astro.props;
-const { year, achievements, activeDays, bestDay, rarest, completed, gameOfYear } = recap;
+const { recap, player, until, isPrivate, refreshHref, years } = Astro.props;
+const { year, achievements, activeDays, bestDay, bestMonth, rarest, completed, gameOfYear, covers, months } = recap;
 
-/** More spines than this are too thin on a phone. The list below still names every game. */
-const MAX_SPINES = 40;
-/** Longer lists of completed games are folded, so the closing card is never far away. */
-const MAX_OPEN_LIST = 15;
-const FOLDED_LIST = 10;
-/** Side of the square for each step of `DAY_LEVELS`, in cells of 10. */
-const LEVEL_SIDES = [4.4, 6.2, 7.9, 9.6];
+/** Covers that fit on a phone screen; with more games, fewer are shown and the rest is folded. */
+const MAX_OPEN_COVERS = 8;
+const FOLDED_COVERS = 6;
+/** Units of the mosaic drawing: one square and its gap. */
 const CELL = 10;
-/** Days labelled above the map. */
-const AXIS_DAYS = [1, 10, 20, 31];
+const SQUARE = 8.6;
+/** One letter every other row, as there is no room for the seven. */
+const WEEKDAYS = ['L', '', 'X', '', 'V', '', 'D'];
+/** Width / height of the field of dots. */
+const DOTS_RATIO = 5;
 
-const listFormat = new Intl.ListFormat('es-ES', { type: 'conjunction' });
 const number = (n: number) => n.toLocaleString('es-ES');
-const percent = (n: number) => `${n.toLocaleString('es-ES', { maximumFractionDigits: 1 })}\u00a0%`;
-const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
+const plural = (n: number, one: string, many: string) => `${number(n)} ${n === 1 ? one : many}`;
 const hours = (minutes: number) => `${number(Math.round(minutes / 60))}\u00a0h`;
 
-const heights = spineHeights(
-  completed.map((g) => ({ id: g.appid, name: g.name, hours: g.playtimeMinutes / 60, state: 'done' })),
-).slice(0, MAX_SPINES);
-const openCount = completed.length > MAX_OPEN_LIST ? FOLDED_LIST : completed.length;
-const completedLists = [completed.slice(0, openCount), completed.slice(openCount)];
-const months = recap.months.filter((m) => m.days.length > 0);
+// Full rows only: 1, 2, 3 or 6.
+const coverArt = covers.length >= 6 ? covers.slice(0, 6) : covers.slice(0, 3);
+
+const columnsOf = (cells: ReturnType<typeof buildMosaic>[number]['cells']) =>
+  Array.from({ length: MOSAIC_COLUMNS }, (_, x) => cells.filter((c) => c.x === x)).filter((c) => c.length > 0);
+const halves = buildMosaic(year, months)
+  .filter((h) => h.cells.length > 0)
+  .map((h) => ({ months: h.months, columns: columnsOf(h.cells) }));
 const levels = DAY_LEVELS.map((min, i) => {
   const next = DAY_LEVELS[i + 1];
-  const label = next === undefined ? `${min} o más` : next - 1 === min ? `${min}` : `${min}-${next - 1}`;
-  return { side: LEVEL_SIDES[i], label };
+  return next === undefined ? `${min} o más` : next - 1 === min ? `${min}` : `${min}-${next - 1}`;
 });
+const isBestDay = (month: number, day: number) =>
+  bestDay?.day === `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+const dayText = (month: number, day: number) => {
+  const { count, games } = months[month].days[day - 1];
+  return `${day} de ${months[month].name}: ${plural(count, 'logro', 'logros')} en ${listGames(games)}`;
+};
 
 const tieText =
   bestDay && bestDay.ties.length > 0
@@ -59,599 +67,805 @@ const tieText =
       ? `Empatado con el ${formatDay(bestDay.ties[0])}.`
       : `Empatado con otros ${bestDay.ties.length} días.`
     : null;
-const bestDayGames = bestDay
-  ? bestDay.games.length > 3
-    ? `${listFormat.format([...bestDay.games.slice(0, 3), `${bestDay.games.length - 3} más`])}`
-    : listFormat.format(bestDay.games)
-  : '';
 
-const figures = recapFigures(recap);
-const card = {
-  year,
-  player,
-  figures,
-  highlights: [
-    gameOfYear && { label: 'El juego con más logros', text: gameOfYear.name },
-    rarest && {
-      label: `El logro más raro (${percent(rarest.percent)})${rarest.name ? `, en ${rarest.game}` : ''}`,
-      text: rarest.name ?? rarest.game,
-    },
-  ].filter((h) => h !== null),
-  spines: heights,
-  host: Astro.site?.host ?? 'mysteamlib',
-};
+const rareOneIn = rarest ? oneIn(rarest.percent) : null;
+const dots = rareOneIn && rareOneIn <= MAX_DOTS ? rareOneIn : 0;
+const dotColumns = Math.ceil(Math.sqrt(dots * DOTS_RATIO));
+
+const openCount = completed.length > MAX_OPEN_COVERS ? FOLDED_COVERS : completed.length;
+const maxMinutes = Math.max(1, completed[0]?.playtimeMinutes ?? 0);
+const gameShare = gameOfYear ? oneIn((gameOfYear.count / achievements) * 100) : null;
+
+const designs = buildDesigns(recap, until);
+const info: ShareInfo = { year, player, host: Astro.site?.host ?? 'mysteamlib' };
+
+const sections = [
+  { id: 'inicio', label: 'Inicio' },
+  { id: 'dias', label: 'Días con logro' },
+  ...(bestDay || rarest
+    ? [{ id: 'momentos', label: bestDay && rarest ? 'Mejor día y logro más raro' : bestDay ? 'Mejor día' : 'Logro más raro' }]
+    : []),
+  ...(completed.length > 0 ? [{ id: 'terminados', label: 'Terminados' }] : []),
+  ...(gameOfYear ? [{ id: 'juego', label: 'Juego del año' }] : []),
+  { id: 'compartir', label: 'Compartir' },
+];
 ---
 
 <main id="main-content" class="recap">
-  <section class="scene first">
+  <nav class="dots" aria-label="Secciones">
+    <ul>
+      {sections.map((s, i) => (
+        <li><a href={`#${s.id}`} aria-current={i === 0 ? 'true' : undefined}><span>{s.label}</span></a></li>
+      ))}
+    </ul>
+  </nav>
+
+  <section id="inicio" class="scene cover">
     <div class="wrap">
-      <header>
-        <h1>Mi {year}</h1>
+      <div class="lead">
+        {player && <p class="player">{player}</p>}
+        <h1><span>Mi</span> {year}</h1>
+        <p class="big">
+          <strong>{number(achievements)}</strong>
+          <span>{achievements === 1 ? 'logro' : 'logros'}<br />en {plural(recap.games, 'juego', 'juegos')}</span>
+        </p>
+        {completed.length > 0 && <p class="fact"><strong>{plural(completed.length, 'juego', 'juegos')}</strong> al 100&nbsp;%</p>}
         {until && (
           <p class="note">
-            Hasta el {formatDay(until)}.
+            Hasta el {formatDay(until)}.{' '}
             {refreshHref && <a href={refreshHref}>Actualizar datos</a>}
           </p>
         )}
-        {isPrivate && (
-          <p class="note">Tu perfil de Steam es privado: aquí está lo último que se guardó y no se puede actualizar.</p>
-        )}
-      </header>
-      <div class="block">
-        <h2>¿Cuánto he conseguido?</h2>
-        <p class="figure">
-          <strong>{number(achievements)}</strong>
-          <span>{plural(achievements, 'logro', 'logros')} en {number(recap.games)} {plural(recap.games, 'juego', 'juegos')}</span>
-        </p>
+        {isPrivate && <p class="note">Tu perfil de Steam es privado: aquí está lo último que se guardó y no se puede actualizar.</p>}
       </div>
-    </div>
-  </section>
-
-  <section class="scene">
-    <div class="wrap split">
-      <div class="block">
-        <h2>¿Cuándo?</h2>
-        <p class="figure">
-          <strong>{number(activeDays)}</strong>
-          <span>{plural(activeDays, 'día con algún logro', 'días con algún logro')}</span>
-        </p>
-      </div>
-      <figure class="map">
-        <table>
-          <caption class="sr-only">Días con logro y logros de cada mes de {year}</caption>
-          <thead>
-            <tr>
-              <th scope="col"><span class="sr-only">Mes</span></th>
-              <th scope="col" class="axis">
-                <span class="sr-only">Días con logro</span>
-                {AXIS_DAYS.map((d) => <span aria-hidden="true" style={`--x:${(d - 0.5) / 31}`}>{d}</span>)}
-              </th>
-              <th scope="col" class="total">Logros</th>
-            </tr>
-          </thead>
-          <tbody>
-            {months.map((m) => (
-              <tr>
-                <th scope="row"><span aria-hidden="true">{m.name.slice(0, 3)}</span><span class="sr-only">{m.name}</span></th>
-                <td class="days">
-                  <span class="sr-only">{m.activeDays}</span>
-                  <svg viewBox={`0 0 ${CELL * 31} ${CELL}`} aria-hidden="true" focusable="false">
-                    {m.days.map((d) =>
-                      d.level === 0 ? (
-                        <rect class="none" x={(d.day - 0.5) * CELL - 0.6} y={CELL / 2 - 0.6} width="1.2" height="1.2" />
-                      ) : (
-                        <g class="day">
-                          <title>{`${d.day} de ${m.name}: ${d.count} ${plural(d.count, 'logro', 'logros')}`}</title>
-                          <rect class="hit" x={(d.day - 1) * CELL} y="0" width={CELL} height={CELL} />
-                          <rect
-                            class="mark"
-                            x={(d.day - 0.5) * CELL - LEVEL_SIDES[d.level - 1] / 2}
-                            y={(CELL - LEVEL_SIDES[d.level - 1]) / 2}
-                            width={LEVEL_SIDES[d.level - 1]}
-                            height={LEVEL_SIDES[d.level - 1]}
-                            rx="1"
-                          />
-                        </g>
-                      ),
-                    )}
-                  </svg>
-                </td>
-                <td class="total">{number(m.count)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        <figcaption>
-          <span>Logros en un día:</span>
-          {levels.map((l) => (
-            <span class="level">
-              <svg viewBox={`0 0 ${CELL} ${CELL}`} aria-hidden="true" focusable="false">
-                <rect class="mark" x={(CELL - l.side) / 2} y={(CELL - l.side) / 2} width={l.side} height={l.side} rx="1" />
-              </svg>
-              {l.label}
-            </span>
+      {coverArt.length > 0 && (
+        <ul class="covers" data-count={coverArt.length}>
+          {coverArt.map((c, i) => (
+            <li><img src={c.url} alt={c.name} width="460" height="215" fetchpriority={i === 0 ? 'high' : undefined} /></li>
           ))}
+        </ul>
+      )}
+    </div>
+    <a class="next" href="#dias">¿Cuándo?<span><Icon name="arrow-right" /></span></a>
+  </section>
+
+  <section id="dias" class="scene">
+    <div class="wrap">
+      <div class="title-row">
+        <h2>¿Cuándo?</h2>
+        <p class="big">
+          <strong>{number(activeDays)}</strong>
+          <span>{activeDays === 1 ? 'día' : 'días'}<br />con logro</span>
+        </p>
+      </div>
+      <figure class="mosaic">
+        <p class="reading" data-reading>Elige un día con color.</p>
+        <div
+          class="halves"
+          data-halves
+          tabindex="0"
+          role="group"
+          aria-label={`Mosaico de ${year}: un cuadro por día. Con las flechas izquierda y derecha se recorren los días con logro.`}
+        >
+          {halves.map((half) => (
+            <div class="half">
+              <p class="weekdays" aria-hidden="true">{WEEKDAYS.map((d) => <span>{d}</span>)}</p>
+              <p class="months" aria-hidden="true">
+                {half.months.map((m) => <span style={`--x:${m.x / MOSAIC_COLUMNS}`}>{m.name.slice(0, 3)}</span>)}
+              </p>
+              <svg viewBox={`0 0 ${MOSAIC_COLUMNS * CELL} ${MOSAIC_ROWS * CELL}`} aria-hidden="true" focusable="false">
+                {half.columns.map((column) => (
+                  <g class="reveal" style={`--i:${column[0].x}`}>
+                    {column.map((c) => (
+                      <rect
+                        class:list={[`l${c.level}`, { best: isBestDay(c.month, c.day) }]}
+                        x={c.x * CELL + (CELL - SQUARE) / 2}
+                        y={c.y * CELL + (CELL - SQUARE) / 2}
+                        width={SQUARE}
+                        height={SQUARE}
+                        rx="2"
+                        data-day={c.level > 0 ? dayText(c.month, c.day) : undefined}
+                      />
+                    ))}
+                  </g>
+                ))}
+              </svg>
+            </div>
+          ))}
+        </div>
+        <figcaption>
+          <span>Cada cuadro es un día.</span>
+          <span class="scale">Logros: {levels.map((label, i) => <span class="level"><i class={`l${i + 1}`} aria-hidden="true" />{label}</span>)}</span>
+          {bestDay && <span class="level"><i class="top" aria-hidden="true" />Mejor día</span>}
         </figcaption>
-        {/* The tooltips need a mouse: this gives the same figures on touch and keyboard. */}
-        <details>
-          <summary>Ver los días</summary>
-          <p>Cada día, con sus logros entre paréntesis.</p>
-          <dl class="day-list">
-            {months.filter((m) => m.count > 0).map((m) => (
-              <div>
-                <dt>{m.name}</dt>
-                <dd>{m.days.filter((d) => d.count > 0).map((d) => `${d.day}\u00a0(${d.count})`).join(', ')}</dd>
-              </div>
-            ))}
-          </dl>
-        </details>
+        <ul class="sr-only" aria-label="Días con logro de cada mes">
+          {months.filter((m) => m.count > 0).map((m) => (
+            <li>{m.name}, {plural(m.count, 'logro', 'logros')}: {m.days.filter((d) => d.count > 0).map((d) => `día ${d.day}, ${d.count}`).join('; ')}.</li>
+          ))}
+        </ul>
       </figure>
+      {bestMonth && <p class="fact">Mejor mes: <strong>{bestMonth.name}</strong>, con {plural(bestMonth.count, 'logro', 'logros')}.</p>}
     </div>
   </section>
 
-  {bestDay && (
-    <section class="scene">
-      <div class="wrap">
-        <div class="block">
-          <h2>¿Cuál fue mi mejor día?</h2>
-          <p class="figure">
-            <strong>{formatDay(bestDay.day)}</strong>
-            <span>{number(bestDay.count)} logros en {bestDayGames}</span>
-          </p>
-          {tieText && <p class="note">{tieText}</p>}
-        </div>
-      </div>
-    </section>
-  )}
-
-  {rarest && (
-    <section class="scene">
-      <div class="wrap split">
-        <div class="block">
-          <h2>¿Cuál es mi logro más raro?</h2>
-          <p class="figure">
-            <strong>{percent(rarest.percent)}</strong>
-            <span>de quienes tienen el juego lo ha conseguido</span>
-          </p>
-        </div>
-        <div class="game">
-          <img src={rarest.headerImageUrl ?? '/placeholder.svg'} alt="" width="460" height="215" loading="lazy" />
-          {rarest.name ? (
-            <>
-              <p class="name">{rarest.name}</p>
-              <p class="detail">{rarest.game}</p>
-            </>
-          ) : (
-            <p class="name">{rarest.game}</p>
-          )}
-        </div>
+  {(bestDay || rarest) && (
+    <section id="momentos" class="scene">
+      <div class:list={['wrap', 'moments', { pair: bestDay && rarest }]}>
+        {bestDay && (
+          <article class="moment">
+            <h2>Mi mejor día</h2>
+            <p class="huge">{formatDay(bestDay.day)}</p>
+            <div class="proof">
+              {bestDay.covers.length > 0 && (
+                <div class="art">
+                  {bestDay.covers.map((c) => <img src={c.url} alt="" width="460" height="215" loading="lazy" />)}
+                </div>
+              )}
+              <p><strong>{plural(bestDay.count, 'logro', 'logros')}</strong> en {listGames(bestDay.games)}. {tieText}</p>
+            </div>
+          </article>
+        )}
+        {rarest && (
+          <article class="moment">
+            <h2>Mi logro más raro</h2>
+            {rareOneIn ? (
+              <p class="huge"><small>1 de cada</small> {number(rareOneIn)} <small class="unit">jugadores</small></p>
+            ) : (
+              <p class="huge">{formatPercent(rarest.percent)}</p>
+            )}
+            {dots > 0 && (
+              <svg class="crowd" preserveAspectRatio="xMinYMid meet" viewBox={`0 0 ${dotColumns * 10} ${Math.ceil(dots / dotColumns) * 10}`} aria-hidden="true" focusable="false">
+                {Array.from({ length: dots - 1 }, (_, i) => i + 1).map((i) => (
+                  <circle cx={(i % dotColumns) * 10 + 5} cy={Math.floor(i / dotColumns) * 10 + 5} r="3" />
+                ))}
+                {/* Last, so it covers its neighbours: with many dots it needs to be bigger to be found. */}
+                <circle class="me" cx="5" cy="5" r={Math.max(4.6, dotColumns / 6)} />
+              </svg>
+            )}
+            <div class="proof">
+              {rarest.headerImageUrl && (
+                <div class="art"><img src={rarest.headerImageUrl} alt="" width="460" height="215" loading="lazy" /></div>
+              )}
+              <p>
+                {rarest.name && <strong class="achievement">{rarest.name}</strong>}
+                {rarest.game}. Lo tiene el {formatPercent(rarest.percent)} de sus jugadores.
+              </p>
+            </div>
+          </article>
+        )}
       </div>
     </section>
   )}
 
   {completed.length > 0 && (
-    <section class="scene">
-      <div class="wrap">
-        <div class="block">
+    <section id="terminados" class="scene">
+      <div class="wrap library">
+        <div class="title-row">
           <h2>¿Qué he terminado?</h2>
-          <p class="figure">
+          <p class="big done">
             <strong>{number(completed.length)}</strong>
-            <span>{plural(completed.length, 'juego al 100\u00a0%', 'juegos al 100\u00a0%')}</span>
+            <span>{completed.length === 1 ? 'juego' : 'juegos'}<br />al 100&nbsp;%</span>
           </p>
         </div>
-        <div class="shelf" aria-hidden="true" style={`--n:${heights.length}`}>
-          {heights.map((h, i) => <span class="spine" style={`--h:${h}; --i:${i}`} />)}
-        </div>
-        <p class="note">
-          Altura = horas jugadas en total{completed.length > MAX_SPINES && ` · los ${MAX_SPINES} con más horas`}
-        </p>
-        {completedLists.filter((list) => list.length > 0).map((list, i) => {
-          const items = (
-            <ul class="games">
-              {list.map((g) => (
-                <li><span>{g.name}</span><span class="hours">{hours(g.playtimeMinutes)}</span></li>
+        <p class="note">Barras: horas en total, no solo de {year}.</p>
+        {[completed.slice(0, openCount), completed.slice(openCount)].filter((list) => list.length > 0).map((list, part) => {
+          const games = (
+            <ul class="games" data-columns={list.length > 6 || list.length === 4 ? 4 : 3}>
+              {list.map((g, i) => (
+                <li class="reveal" style={`--i:${i * 3}; --share:${g.playtimeMinutes / maxMinutes}`}>
+                  <span class="frame"><img src={g.headerImageUrl ?? '/placeholder.svg'} alt="" width="460" height="215" loading="lazy" /></span>
+                  <span class="name">{g.name}</span>
+                  <span class="time"><i aria-hidden="true" />{hours(g.playtimeMinutes)}</span>
+                </li>
               ))}
             </ul>
           );
-          return i === 0 ? items : <details><summary>Ver los otros {list.length}</summary>{items}</details>;
+          return part === 0 ? games : <details><summary>Ver los otros {list.length}</summary>{games}</details>;
         })}
       </div>
     </section>
   )}
 
   {gameOfYear && (
-    <section class="scene">
-      <div class="wrap split">
-        <div class="block">
-          <h2>¿Cuál fue mi juego del año?</h2>
-          <p class="figure">
-            <strong>{gameOfYear.name}</strong>
-            <span>{number(gameOfYear.count)} {plural(gameOfYear.count, 'logro', 'logros')}</span>
-          </p>
-          <p class="note">El juego con más logros del año.</p>
-        </div>
-        <div class="game">
-          <img src={gameOfYear.headerImageUrl ?? '/placeholder.svg'} alt="" width="460" height="215" loading="lazy" />
-        </div>
+    <section id="juego" class="scene">
+      <div class="wrap winner">
+        <h2>Mi juego del año</h2>
+        <img src={gameOfYear.headerImageUrl ?? '/placeholder.svg'} alt="" width="460" height="215" loading="lazy" />
+        <p class:list={['huge', { long: gameOfYear.name.length > 28 }]}>{gameOfYear.name}</p>
+        <p class="fact">
+          <strong>{plural(gameOfYear.count, 'logro', 'logros')}</strong>{recap.games > 1 ? ', más que en ningún otro.' : ` en ${year}.`}{' '}
+          {gameShare && <>Uno de cada {gameShare} logros de {year} es de este juego.</>}
+        </p>
       </div>
     </section>
   )}
 
-  <section class="scene last">
-    <div class="wrap">
-      <div class="card">
-        <h2>Mi {year}, en una imagen</h2>
-        <dl class="figures">
-          {figures.map((f) => (
-            <div><dt>{f.label}</dt><dd>{number(f.value)}</dd></div>
-          ))}
-        </dl>
-        <ShareRecap client:idle {card} />
-      </div>
-      {otherYears.length > 0 && (
-        <nav class="years" aria-label="Otros años">
-          <span aria-hidden="true">Otros años:</span>
-          <ul>
-            {otherYears.map((y) => <li><a href={`/resumen/${y}`}>{y}</a></li>)}
-          </ul>
-        </nav>
-      )}
+  <section id="compartir" class="scene">
+    <div class="wrap closing">
+      <h2>Mi {year}, en imágenes</h2>
+      <ShareRecap client:visible={{ rootMargin: '1200px' }} {info} {designs} />
+      {years.length > 1 && <YearPicker {year} {years} />}
     </div>
   </section>
 </main>
 
+<script>
+  import { createWheelGate } from '../lib/ui/wheelGate';
+
+  const recap = document.querySelector<HTMLElement>('.recap');
+  if (recap) {
+    // Same condition as the snap in the styles below.
+    const paged = matchMedia('(prefers-reduced-motion: no-preference) and (min-height: 34rem)');
+    const scenes = [...recap.querySelectorAll<HTMLElement>('.scene')];
+    const footer = document.querySelector<HTMLElement>('footer');
+    const stops = footer ? [...scenes, footer] : scenes;
+    const links = [...recap.querySelectorAll<HTMLAnchorElement>('.dots a')];
+    const headerHeight = () => parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
+
+    if (matchMedia('(prefers-reduced-motion: no-preference)').matches) recap.dataset.reveal = '';
+    // A line across the middle of the screen: exactly one scene touches it.
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const { isIntersecting, target } of entries) {
+          if (!isIntersecting) continue;
+          target.classList.add('seen');
+          for (const link of links) {
+            if (link.hash === `#${target.id}`) link.setAttribute('aria-current', 'true');
+            else link.removeAttribute('aria-current');
+          }
+        }
+      },
+      { rootMargin: '-50% 0px -50% 0px' },
+    );
+    scenes.forEach((scene) => observer.observe(scene));
+
+    // One wheel gesture, one scene. Native snapping needs half a screen of wheel and, short of that,
+    // sends you back to where you were.
+    const gate = createWheelGate();
+    addEventListener(
+      'wheel',
+      (e) => {
+        if (!paged.matches || e.ctrlKey || e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+        const unit = e.deltaMode === WheelEvent.DOM_DELTA_LINE ? 40 : e.deltaMode === WheelEvent.DOM_DELTA_PAGE ? innerHeight : 1;
+        const step = gate(e.deltaY * unit, e.timeStamp);
+        const top = headerHeight();
+        const boxes = stops.map((s) => s.getBoundingClientRect());
+        const at = boxes.findLastIndex((b) => b.top <= top + 2);
+        // A scene taller than the screen scrolls freely until its edge. The footer is shorter: it
+        // is reached at the end of the page, where the last scene is still the current one.
+        const box = boxes[Math.max(0, at)];
+        const down = e.deltaY > 0;
+        if (at < scenes.length - 1 && (down ? box.bottom > innerHeight + 2 : box.top < top - 2)) return;
+        e.preventDefault();
+        if (step === 0) return;
+        const atEnd = innerHeight + scrollY >= document.documentElement.scrollHeight - 2;
+        const target = down ? at + 1 : atEnd || box.top < top - 2 ? at : at - 1;
+        stops[Math.min(stops.length - 1, Math.max(0, target))].scrollIntoView({ behavior: 'smooth' });
+      },
+      { passive: false },
+    );
+
+    // Day reader: the closest day with achievements to the pointer, or the next one with the arrows.
+    const reading = recap.querySelector<HTMLElement>('[data-reading]');
+    const halves = recap.querySelector<HTMLElement>('[data-halves]');
+    if (reading && halves) {
+      const first = reading.textContent;
+      const days = [...halves.querySelectorAll<SVGRectElement>('rect[data-day]')];
+      let active = -1;
+      // Read aloud only when it moves with the keyboard: the pointer crosses many days.
+      const show = (index: number, live = 'off') => {
+        if (index === active) return;
+        reading.setAttribute('aria-live', live);
+        days[active]?.classList.remove('on');
+        active = index;
+        days[active]?.classList.add('on');
+        reading.textContent = days[active]?.dataset.day ?? first;
+      };
+      const nearest = (e: PointerEvent) => {
+        let found = -1;
+        let best = e.pointerType === 'mouse' ? 10 : 24;
+        days.forEach((day, i) => {
+          const b = day.getBoundingClientRect();
+          const distance = Math.hypot(e.clientX - b.x - b.width / 2, e.clientY - b.y - b.height / 2);
+          if (distance < best) [best, found] = [distance, i];
+        });
+        if (found >= 0) show(found);
+      };
+      halves.addEventListener('pointermove', nearest);
+      halves.addEventListener('pointerdown', nearest);
+      halves.addEventListener('pointerleave', (e) => e.pointerType === 'mouse' && show(-1));
+      halves.addEventListener('blur', () => show(-1));
+      halves.addEventListener('keydown', (e) => {
+        const move = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+        if (!move || days.length === 0) return;
+        e.preventDefault();
+        show(active < 0 ? (move > 0 ? 0 : days.length - 1) : Math.min(days.length - 1, Math.max(0, active + move)), 'polite');
+      });
+    }
+  }
+</script>
+
 <style is:global>
-  /* Gentle on purpose: `mandatory` would trap the scroll in scenes taller than the screen. */
-  @media (prefers-reduced-motion: no-preference) {
+  html:has(.recap) {
+    scroll-padding-block-start: var(--header-h);
+  }
+  /* The dots already go back to the top, and the button would cover the years. */
+  html:has(.recap) button.top {
+    display: none;
+  }
+  html:has(.recap) .site-footer {
+    margin-block-start: 0;
+  }
+  /* A scene taller than the screen still scrolls freely: the browser only snaps at its edges. */
+  @media (prefers-reduced-motion: no-preference) and (min-height: 34rem) {
     html:has(.recap) {
-      scroll-snap-type: y proximity;
-      scroll-padding-block-start: var(--header-h);
+      scroll-snap-type: y mandatory;
+    }
+    .recap .scene {
+      scroll-snap-align: start;
+      scroll-snap-stop: always;
+    }
+    html:has(.recap) .site-footer {
+      scroll-snap-align: end;
     }
   }
 </style>
 
 <style>
   .wrap {
-    inline-size: min(60rem, calc(100% - 2 * var(--space-gutter)));
+    /* Leaves room for the dots at any width. */
+    inline-size: min(var(--container), calc(100% - 2 * max(var(--space-gutter), 1.75rem)));
     margin-inline: auto;
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: var(--space-6);
+    gap: var(--space-4);
   }
   .scene {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     align-content: center;
-    min-block-size: min(70svh, 40rem);
-    padding-block: var(--space-7);
-    scroll-snap-align: start;
-  }
-  .scene + .scene {
-    border-block-start: 1px solid var(--color-border);
-  }
-  /* The closing card fits a phone screen together with its button. */
-  .last {
     min-block-size: calc(100svh - var(--header-h));
-    padding-block: var(--space-5);
+    padding-block: var(--space-4);
   }
 
   h1,
-  h2 {
+  h2,
+  p,
+  ul {
     margin: 0;
-    color: var(--color-text);
-    text-wrap: balance;
   }
-  h1 {
-    color: var(--color-accent-text);
-    font-size: var(--text-display);
-    font-weight: var(--weight-display);
-    letter-spacing: var(--tracking-display);
-    line-height: var(--leading-tight);
+  ul {
+    padding: 0;
+    list-style: none;
   }
   h2 {
+    color: var(--color-text);
     font-size: var(--text-xl);
     font-weight: var(--weight-bold);
     line-height: var(--leading-snug);
   }
-  .block {
-    display: grid;
-    gap: var(--space-4);
-    align-content: start;
+  h1,
+  .big strong,
+  .huge {
+    font-family: var(--font-figure);
+    font-weight: var(--weight-figure);
+    font-variant-numeric: lining-nums;
+    line-height: 0.86;
   }
-  .figure {
-    display: grid;
-    gap: var(--space-2);
-    margin: 0;
-  }
-  .figure strong {
-    color: var(--color-text);
-    font-size: var(--text-3xl);
-    font-weight: var(--weight-bold);
-    font-variant-numeric: tabular-nums;
-    letter-spacing: var(--tracking-stat);
-    line-height: var(--leading-tight);
-    overflow-wrap: anywhere;
-    text-wrap: balance;
-  }
-  .first .figure strong {
-    font-size: var(--text-display);
-  }
-  .figure span {
+  .big {
+    display: flex;
+    align-items: flex-end;
+    gap: var(--space-3);
     color: var(--color-text-body);
     font-size: var(--text-lg);
-    overflow-wrap: anywhere;
+    line-height: 1.2;
+  }
+  .big strong {
+    color: var(--color-text);
+    font-size: clamp(5rem, min(24vw, 17svh), 9rem);
+  }
+  .big.done strong {
+    color: var(--color-spine-done);
+  }
+  .huge {
+    color: var(--color-text);
+    font-size: clamp(3.25rem, min(17vw, 13svh), 7rem);
+    overflow-wrap: normal;
+    text-wrap: balance;
+  }
+  .huge small {
+    font-size: 0.5em;
+  }
+  .huge .unit {
+    font-size: 0.36em;
   }
   .note {
-    margin: 0;
     color: var(--color-text-muted);
     font-size: var(--text-sm);
   }
-  header {
-    display: grid;
-    gap: var(--space-2);
-  }
   .note a {
     display: inline-block;
-    padding-block: var(--space-3);
+    padding-block: var(--space-2);
     color: var(--color-accent-text);
     font-weight: var(--weight-semibold);
   }
-
-  /* ---------- day map ---------- */
-  .map {
-    margin: 0;
-    min-inline-size: 0;
+  .fact {
+    color: var(--color-text-body);
+    font-size: var(--text-lg);
+    text-wrap: pretty;
   }
-  table {
-    inline-size: 100%;
-    border-collapse: collapse;
-    font-size: var(--text-xs);
-    font-variant-numeric: tabular-nums;
+  .fact strong,
+  .proof strong {
+    color: var(--color-text);
   }
-  thead th {
-    padding: 0;
-    color: var(--color-text-muted);
-    font-weight: var(--weight-medium);
-  }
-  .axis {
-    position: relative;
-    block-size: 1.25rem;
-  }
-  .axis span:not(.sr-only) {
-    position: absolute;
-    inset-block-start: 0;
-    inset-inline-start: calc(var(--x) * 100%);
-    translate: -50% 0;
-  }
-  tbody th {
-    inline-size: 2.25rem;
-    padding: 0;
-    color: var(--color-text-muted);
-    font-weight: var(--weight-medium);
-    text-align: start;
-  }
-  td {
-    padding: 0;
-  }
-  .days {
-    position: relative;
-    padding-block: var(--space-1);
-  }
-  .days svg {
+  img {
     display: block;
     inline-size: 100%;
     block-size: auto;
+    aspect-ratio: 460 / 215;
+    border-radius: var(--radius-sm);
+    background: var(--color-surface-2);
+    object-fit: cover;
   }
-  .total {
-    inline-size: 3.25rem;
-    text-align: end;
+
+  /* ---------- section dots ---------- */
+  .dots {
+    position: fixed;
+    inset-block-start: calc(50% + var(--header-h) / 2);
+    inset-inline-end: max(0px, env(safe-area-inset-right));
+    z-index: 5;
+    translate: 0 -50%;
   }
-  td.total {
+  .dots a {
+    position: relative;
+    display: grid;
+    place-items: center;
+    inline-size: 1.75rem;
+    block-size: 1.75rem;
+  }
+  .dots a::before {
+    content: '';
+    inline-size: 0.5rem;
+    block-size: 0.5rem;
+    border: 1px solid var(--color-border-strong);
+    border-radius: var(--radius-pill);
+    background: var(--color-bg);
+    transition: block-size var(--duration-base) var(--ease-out);
+  }
+  .dots a[aria-current]::before {
+    block-size: 1.25rem;
+    border-color: var(--color-accent-mark);
+    background: var(--color-accent-mark);
+  }
+  .dots span {
+    position: absolute;
+    inset-inline-end: 100%;
+    padding: var(--space-1) var(--space-2);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    background: var(--color-surface);
+    color: var(--color-text);
+    font-size: var(--text-sm);
+    line-height: var(--leading-snug);
+    white-space: nowrap;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--duration-fast) var(--ease-out);
+  }
+  .dots a:focus-visible span {
+    opacity: 1;
+  }
+  @media (hover: hover) {
+    .dots a:hover span {
+      opacity: 1;
+    }
+  }
+
+  /* ---------- cover ---------- */
+  .lead {
+    container-type: inline-size;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-4);
+  }
+  h1 {
+    color: var(--color-accent-text);
+    /* The year is about twice as wide as its font size: it fills the column. */
+    font-size: min(49cqi, 30svh);
+  }
+  h1 span {
+    display: block;
+    color: var(--color-text);
+    font-size: 0.32em;
+    line-height: 1;
+  }
+  .player {
+    color: var(--color-text);
+    font-weight: var(--weight-bold);
+    overflow-wrap: anywhere;
+  }
+  .next {
+    justify-self: center;
+    align-self: end;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    min-block-size: 2.75rem;
+    padding-inline: var(--space-3);
+    color: var(--color-accent-text);
+    font-weight: var(--weight-semibold);
+    text-decoration: none;
+  }
+  .next span {
+    display: grid;
+    rotate: 90deg;
+  }
+  .next:hover {
+    text-decoration: underline;
+  }
+  .cover {
+    grid-template-rows: 1fr auto;
+    align-items: center;
+    padding-block-end: 0;
+  }
+  .covers {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--space-2);
+  }
+  .covers[data-count='1'] {
+    grid-template-columns: minmax(0, 70%);
+  }
+  .covers[data-count='2'] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  /* ---------- day mosaic ---------- */
+  .title-row {
+    display: grid;
+    gap: var(--space-2);
+  }
+  .mosaic {
+    display: grid;
+    gap: var(--space-3);
+    margin: 0;
+    min-inline-size: 0;
+  }
+  .reading {
+    min-block-size: 2lh;
+    align-content: end;
     color: var(--color-text);
     font-weight: var(--weight-semibold);
+    line-height: var(--leading-snug);
   }
-  .mark {
-    fill: var(--color-spine-played);
+  .halves {
+    display: grid;
+    gap: var(--space-3);
+    border-radius: var(--radius-sm);
+    touch-action: pan-y;
   }
-  .none {
-    fill: var(--color-border-strong);
+  .half {
+    position: relative;
+    padding-inline-start: 1.125rem;
   }
-  .hit {
-    fill: transparent;
+  .weekdays {
+    position: absolute;
+    inset-block: 1.25rem 0;
+    inset-inline-start: 0;
+    display: grid;
+    grid-template-rows: repeat(7, 1fr);
+    align-items: center;
+    color: var(--color-text-muted);
+    font-size: var(--text-xs);
+    line-height: 1;
   }
-  .day:hover .mark {
-    fill: var(--color-text);
+  .months {
+    position: relative;
+    block-size: 1.25rem;
+    color: var(--color-text-muted);
+    font-size: var(--text-xs);
+    line-height: 1.25rem;
+  }
+  .months span {
+    position: absolute;
+    inset-inline-start: calc(var(--x) * 100%);
+  }
+  .half svg {
+    display: block;
+    inline-size: 100%;
+    block-size: auto;
+    overflow: visible;
+  }
+  .l0 {
+    fill: var(--color-heat-0);
+  }
+  .l1 {
+    fill: var(--color-heat-1);
+    background: var(--color-heat-1);
+  }
+  .l2 {
+    fill: var(--color-heat-2);
+    background: var(--color-heat-2);
+  }
+  .l3 {
+    fill: var(--color-heat-3);
+    background: var(--color-heat-3);
+  }
+  .l4 {
+    fill: var(--color-heat-4);
+    background: var(--color-heat-4);
+  }
+  .best,
+  :global(rect.on) {
+    stroke: var(--color-text);
+    stroke-width: 1.8;
+    paint-order: stroke;
+  }
+  .best {
+    stroke: var(--color-warn);
+  }
+  @media (forced-colors: active) {
+    .l0 {
+      stroke: GrayText;
+      stroke-width: 0.6;
+    }
   }
   figcaption {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: var(--space-1) var(--space-3);
-    margin-block-start: var(--space-3);
     color: var(--color-text-muted);
-    font-size: var(--text-xs);
+    font-size: var(--text-sm);
+  }
+  .scale {
+    display: inline-flex;
+    gap: var(--space-2);
+    white-space: nowrap;
   }
   .level {
     display: inline-flex;
     align-items: center;
     gap: var(--space-1);
   }
-  .level svg {
+  .level .top {
+    border: 2px solid var(--color-warn);
+  }
+  .level i {
     inline-size: 0.875rem;
     block-size: 0.875rem;
+    border-radius: 3px;
+    forced-color-adjust: none;
   }
 
-  summary {
-    inline-size: fit-content;
-    padding-block: var(--space-3);
-    color: var(--color-accent-text);
-    font-size: var(--text-sm);
-    font-weight: var(--weight-semibold);
-    cursor: pointer;
+  /* ---------- best day and rarest ---------- */
+  .moments {
+    gap: var(--space-6);
   }
-  details p {
-    margin: 0 0 var(--space-3);
-    color: var(--color-text-muted);
-    font-size: var(--text-sm);
-  }
-  .day-list {
+  .moment {
     display: grid;
-    gap: var(--space-2);
-    margin: 0;
-    font-size: var(--text-sm);
-  }
-  .day-list div {
-    display: grid;
-    grid-template-columns: 6.5rem minmax(0, 1fr);
-  }
-  .day-list dt {
-    color: var(--color-text-muted);
-  }
-  .day-list dd {
-    margin: 0;
-    color: var(--color-text);
-    font-variant-numeric: tabular-nums;
-  }
-
-  /* ---------- games ---------- */
-  .game {
-    display: grid;
-    gap: var(--space-1);
     align-content: start;
+    gap: var(--space-3);
   }
-  .game img {
-    display: block;
-    inline-size: 100%;
-    max-inline-size: 28.75rem;
-    block-size: auto;
-    aspect-ratio: 460 / 215;
-    margin-block-end: var(--space-2);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-md);
-    background: var(--color-surface-2);
-    object-fit: cover;
-  }
-  .name,
-  .detail {
-    margin: 0;
+  .proof {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    align-items: center;
+    gap: var(--space-3);
+    color: var(--color-text-body);
     overflow-wrap: anywhere;
   }
-  .name {
-    color: var(--color-text);
-    font-size: var(--text-lg);
-    font-weight: var(--weight-bold);
+  .proof > :only-child {
+    grid-column: 1 / -1;
   }
-  .detail {
-    color: var(--color-text-muted);
+  .proof p {
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+  .art {
+    display: grid;
+    gap: var(--space-2);
+  }
+  .crowd {
+    display: block;
+    inline-size: 100%;
+    block-size: auto;
+    max-block-size: 7rem;
+    overflow: visible;
+  }
+  .crowd circle {
+    fill: var(--color-border-strong);
+  }
+  .crowd .me {
+    fill: var(--color-warn);
+    stroke: var(--color-bg);
+    stroke-width: 1;
+  }
+  .achievement {
+    display: block;
+    font-size: var(--text-lg);
+    line-height: var(--leading-snug);
   }
 
-  .shelf {
-    display: flex;
-    align-items: flex-end;
-    gap: clamp(2px, 0.6vw, var(--space-1));
-    block-size: clamp(8rem, 24vw, 13rem);
-    border-block-end: 2px solid var(--color-border-strong);
+  /* ---------- completed ---------- */
+  .library {
+    gap: var(--space-3);
   }
-  .spine {
-    flex: 1 1 0;
-    min-inline-size: 0;
-    max-inline-size: 3rem;
-    block-size: calc(var(--h) * 1%);
-    border-start-start-radius: var(--radius-sm);
-    border-start-end-radius: var(--radius-sm);
-    background: var(--color-spine-done);
-  }
-  .shelf + .note {
-    margin-block-start: calc(var(--space-5) * -1);
+  .library .big strong {
+    font-size: clamp(4rem, min(20vw, 13svh), 9rem);
   }
   .games {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr));
-    gap: var(--space-2) var(--space-6);
-    margin: 0;
-    padding: 0;
-    list-style: none;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-2) var(--space-3);
   }
   .games li {
-    display: flex;
-    justify-content: space-between;
-    gap: var(--space-3);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start;
+    gap: 2px;
+  }
+  /* Platinum frame with its glint, so it does not depend on the colour alone. */
+  .frame {
+    padding: 3px;
+    border-radius: calc(var(--radius-sm) + 1px);
+    background: var(--pattern-done) var(--color-spine-done);
+  }
+  .frame img {
+    border-radius: calc(var(--radius-sm) - 2px);
+  }
+  .name {
     color: var(--color-text);
-  }
-  .games span:first-child {
-    min-inline-size: 0;
-    overflow-wrap: anywhere;
-  }
-  .hours {
-    flex: none;
-    color: var(--color-text-muted);
-    font-variant-numeric: tabular-nums;
-  }
-
-  /* ---------- closing card ---------- */
-  .card {
-    display: grid;
-    gap: var(--space-5);
-    padding: var(--space-5);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-lg);
-    background: var(--color-surface);
-    box-shadow: var(--shadow-card);
-  }
-  .figures {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--space-5) var(--space-4);
-    margin: 0;
-  }
-  .figures div {
-    display: flex;
-    flex-direction: column-reverse;
-    justify-content: flex-end;
-    gap: var(--space-1);
-  }
-  .figures dt {
-    color: var(--color-text-muted);
     font-size: var(--text-sm);
+    font-weight: var(--weight-semibold);
     line-height: var(--leading-snug);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  .figures dd {
-    margin: 0;
-    color: var(--color-text);
-    font-size: var(--text-stat);
-    font-weight: var(--weight-bold);
-    font-variant-numeric: tabular-nums;
-    letter-spacing: var(--tracking-stat);
-    line-height: 1;
-  }
-  .years,
-  .years ul {
+  .time {
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
-    gap: 0 var(--space-1);
-  }
-  .years {
+    gap: var(--space-2);
     color: var(--color-text-muted);
-    font-size: var(--text-sm);
+    font-size: var(--text-xs);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
-  .years ul {
-    margin: 0;
-    padding: 0;
-    list-style: none;
+  .time i {
+    inline-size: max(3px, calc(var(--share) * (100% - 4rem)));
+    block-size: 0.375rem;
+    border-radius: 0 3px 3px 0;
+    background: var(--color-spine-done);
   }
-  .years a {
-    display: grid;
-    place-items: center;
-    min-inline-size: 2.75rem;
-    min-block-size: 2.75rem;
+  summary {
+    inline-size: fit-content;
+    padding-block: 0.625rem;
     color: var(--color-accent-text);
     font-weight: var(--weight-semibold);
-    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+  }
+
+  /* ---------- game of the year ---------- */
+  .winner img {
+    max-inline-size: 44rem;
+    border-radius: var(--radius-md);
+  }
+  .winner .long {
+    font-size: clamp(2.25rem, min(9vw, 8svh), 4.5rem);
+    line-height: 0.95;
+  }
+
+  .closing {
+    gap: var(--space-2);
+  }
+  .closing h2 {
+    text-align: center;
   }
 
   a:focus-visible,
-  summary:focus-visible {
+  summary:focus-visible,
+  .halves:focus-visible {
     outline: 2px solid var(--color-focus);
     outline-offset: 2px;
   }
@@ -666,35 +880,100 @@ const card = {
     white-space: nowrap;
   }
 
-  @media (min-width: 800px) {
-    .split {
-      grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
-      gap: var(--space-7);
-      align-items: center;
+  @media (min-width: 50rem) {
+    .wrap {
+      gap: var(--space-5);
     }
-    .figures {
-      grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
+    .cover .wrap {
+      grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+      align-items: center;
+      gap: var(--space-7);
+    }
+    .cover .wrap > :only-child {
+      grid-column: 1 / -1;
+    }
+    h1 {
+      font-size: min(49cqi, 44svh);
+    }
+    .covers[data-count] {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: var(--space-3);
+    }
+    .covers[data-count='1'],
+    .covers[data-count='2'],
+    .covers[data-count='3'] {
+      grid-template-columns: minmax(0, 24rem);
+    }
+    .title-row {
+      grid-template-columns: 1fr auto;
+      align-items: end;
+    }
+    .title-row h2 {
+      font-size: var(--text-3xl);
+    }
+    .halves {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: var(--space-2);
+    }
+    .reading {
+      min-block-size: 1lh;
+    }
+    .pair {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: var(--space-8);
+    }
+    .moment {
+      gap: var(--space-5);
+    }
+    .proof {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .proof p {
+      font-size: var(--text-lg);
+    }
+    .games {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: var(--space-3) var(--space-4);
+    }
+    /* Two rows of three fit the height of the screen, whatever its width. */
+    .games[data-columns='3'] {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      max-inline-size: 140svh;
+    }
+    .winner {
+      grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+      column-gap: var(--space-7);
+    }
+    .winner h2 {
+      grid-column: 1 / -1;
+      font-size: var(--text-3xl);
+    }
+    .winner img {
+      grid-row: 2 / span 2;
+      max-inline-size: none;
+    }
+    .winner .huge {
+      align-self: end;
+    }
+    .art {
+      max-inline-size: 58svh;
+    }
+    .art:has(img + img) {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      max-inline-size: none;
     }
   }
 
-  /* The completed games take their place on the shelf one by one, driven by the scroll. */
+  /* The squares and the games come in as their scene arrives, in reading order. */
   @media (prefers-reduced-motion: no-preference) {
-    @supports ((animation-timeline: view()) and (animation-range: entry)) {
-      .shelf {
-        view-timeline: --shelf block;
-      }
-      .spine {
-        --from: calc(var(--i) / var(--n) * 30%);
-        animation: spine-in auto var(--ease-out) backwards;
-        animation-timeline: --shelf;
-        animation-range: cover calc(5% + var(--from)) cover calc(15% + var(--from));
-      }
-      @keyframes spine-in {
-        from {
-          opacity: 0;
-          transform: translateY(-2.5rem);
-        }
-      }
+    [data-reveal] .reveal {
+      transition:
+        opacity var(--duration-slow) var(--ease-out) calc(var(--i) * 18ms),
+        transform var(--duration-slow) var(--ease-out) calc(var(--i) * 18ms);
+    }
+    [data-reveal] .scene:not(.seen) .reveal {
+      opacity: 0;
+      transform: translateY(0.5rem);
     }
   }
 </style>
